@@ -89,11 +89,12 @@ export default async function proxyApi(
   let target: URL
   try {
     const requestUrl = request.url ?? '/'
-    const normalizedUrl = requestUrl === '/api/index'
-      ? '/api/'
-      : requestUrl.startsWith('/api/index/')
-        ? `/api/${requestUrl.slice('/api/index/'.length)}`
-        : requestUrl
+    const rewrittenUrl = new URL(requestUrl, 'http://localhost')
+    const rewrittenPath = rewrittenUrl.searchParams.get('path')
+    rewrittenUrl.searchParams.delete('path')
+    const normalizedUrl = rewrittenPath
+      ? `/api/${rewrittenPath}${rewrittenUrl.search}`
+      : requestUrl
     target = new URL(normalizedUrl, origin)
   } catch {
     respondWithError(response, 400, 'Invalid API request URL.')
