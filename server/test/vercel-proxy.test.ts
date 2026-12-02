@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo, Server } from 'node:net'
 import { test } from 'node:test'
-import proxyApi from '../../api/[...path]'
+import proxyApi from '../../api/index'
 
 async function listen(server: Server) {
   await new Promise<void>((resolve, reject) => {
