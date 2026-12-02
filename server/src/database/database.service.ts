@@ -1,0 +1,379 @@
+import { Injectable, OnModuleDestroy } from '@nestjs/common'
+import { mkdirSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+@Injectable()
+export class DatabaseService implements OnModuleDestroy {
+  readonly db: DatabaseSync
+  readonly materialsDirectory: string
+  readonly avatarsDirectory: string
+
+  constructor() {
+    const databasePath = resolve(
+      process.env.AGRI_BATTLE_DB ?? '.data/agri-battle.sqlite',
+    )
+    mkdirSync(dirname(databasePath), { recursive: true })
+    this.materialsDirectory = resolve(dirname(databasePath), 'materials')
+    mkdirSync(this.materialsDirectory, { recursive: true })
+    this.avatarsDirectory = resolve(dirname(databasePath), 'avatars')
+    mkdirSync(this.avatarsDirectory, { recursive: true })
+    this.db = new DatabaseSync(databasePath)
+    this.db.exec(`
+      PRAGMA foreign_keys = ON;
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        display_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        phone_number TEXT,
+        password_hash TEXT NOT NULL,
+        bio TEXT NOT NULL DEFAULT '',
+        avatar_key TEXT NOT NULL DEFAULT 'leaf',
+        avatar_file_name TEXT,
+        role TEXT NOT NULL DEFAULT 'PLAYER'
+          CHECK (role IN ('PLAYER', 'FOUNDER')),
+        points INTEGER NOT NULL DEFAULT 0,
+        target_points INTEGER NOT NULL DEFAULT 0 CHECK (target_points >= 0),
+        wins INTEGER NOT NULL DEFAULT 0,
+        losses INTEGER NOT NULL DEFAULT 0,
+        account_status TEXT NOT NULL DEFAULT 'ACTIVE'
+          CHECK (account_status IN ('ACTIVE', 'DELETED')),
+        deleted_at TEXT,
+        deletion_reason TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id);
+      CREATE INDEX IF NOT EXISTS sessions_expiration_idx ON sessions(expires_at);
+
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS password_reset_user_idx
+        ON password_reset_tokens(user_id);
+
+      CREATE TABLE IF NOT EXISTS google_registration_tokens (
+        token_hash TEXT PRIMARY KEY,
+        email TEXT NOT NULL COLLATE NOCASE,
+        display_name TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS system_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS exams (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        time_limit_seconds INTEGER NOT NULL DEFAULT 1800 CHECK (time_limit_seconds BETWEEN 60 AND 14400),
+        status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED')),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS questions (
+        id TEXT PRIMARY KEY,
+        exam_id TEXT REFERENCES exams(id) ON DELETE SET NULL,
+        prompt TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        difficulty TEXT NOT NULL CHECK (difficulty IN ('easy', 'medium', 'hard')),
+        choices_json TEXT NOT NULL,
+        correct_index INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS quiz_runs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        question_ids_json TEXT NOT NULL,
+        current_index INTEGER NOT NULL DEFAULT 0,
+        score INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'COMPLETED')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS quiz_answers (
+        run_id TEXT NOT NULL REFERENCES quiz_runs(id) ON DELETE CASCADE,
+        question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+        selected_index INTEGER NOT NULL,
+        is_correct INTEGER NOT NULL CHECK (is_correct IN (0, 1)),
+        answered_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, question_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS quiz_runs_user_created_idx
+        ON quiz_runs(user_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS duel_queue (
+        player_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        queued_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS duel_matches (
+        id TEXT PRIMARY KEY,
+        player_one_id TEXT NOT NULL REFERENCES users(id),
+        player_two_id TEXT NOT NULL REFERENCES users(id),
+        question_ids_json TEXT NOT NULL,
+        current_index INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'COMPLETED')),
+        winner_id TEXT REFERENCES users(id),
+        points_awarded INTEGER NOT NULL DEFAULT 0 CHECK (points_awarded IN (0, 1)),
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS duel_matches_player_status_idx
+        ON duel_matches(status, player_one_id, player_two_id);
+
+      CREATE TABLE IF NOT EXISTS duel_answers (
+        match_id TEXT NOT NULL REFERENCES duel_matches(id) ON DELETE CASCADE,
+        player_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+        selected_index INTEGER NOT NULL,
+        is_correct INTEGER NOT NULL CHECK (is_correct IN (0, 1)),
+        answered_at TEXT NOT NULL,
+        PRIMARY KEY (match_id, player_id, question_id)
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id TEXT PRIMARY KEY,
+        sender_id TEXT NOT NULL REFERENCES users(id),
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        deleted_at TEXT,
+        deleted_by TEXT REFERENCES users(id),
+        deletion_reason TEXT
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS chat_messages_created_idx
+        ON chat_messages(created_at);
+
+      CREATE TABLE IF NOT EXISTS admin_audit (
+        id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL REFERENCES users(id),
+        target_id TEXT REFERENCES users(id),
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS admin_audit_created_idx
+        ON admin_audit(created_at);
+
+      CREATE TABLE IF NOT EXISTS admin_user_notes (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        author_id TEXT NOT NULL REFERENCES users(id),
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS admin_user_notes_user_created_idx
+        ON admin_user_notes(user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_interactions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        question TEXT NOT NULL,
+        response TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('local', 'ai')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS ai_interactions_created_idx
+        ON ai_interactions(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS learning_materials (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        content_type TEXT NOT NULL CHECK (content_type IN ('book', 'lesson', 'explanation', 'image', 'video')),
+        description TEXT NOT NULL DEFAULT '',
+        external_url TEXT NOT NULL DEFAULT '',
+        file_name TEXT,
+        file_mime TEXT,
+        file_size INTEGER,
+        is_published INTEGER NOT NULL DEFAULT 0 CHECK (is_published IN (0, 1)),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS learning_materials_published_idx
+        ON learning_materials(is_published, updated_at DESC);
+    `)
+
+    const userColumns = this.db.prepare('PRAGMA table_info(users)')
+      .all() as Array<{ name: string }>
+    if (!userColumns.some((column) => column.name === 'bio')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+    }
+    if (!userColumns.some((column) => column.name === 'phone_number')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN phone_number TEXT')
+    }
+    if (!userColumns.some((column) => column.name === 'avatar_key')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN avatar_key TEXT NOT NULL DEFAULT 'leaf'")
+    }
+    if (!userColumns.some((column) => column.name === 'avatar_file_name')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN avatar_file_name TEXT')
+    }
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS users_phone_number_idx
+      ON users(phone_number) WHERE phone_number IS NOT NULL
+    `)
+    if (!userColumns.some((column) => column.name === 'points')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN points INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!userColumns.some((column) => column.name === 'target_points')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN target_points INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!userColumns.some((column) => column.name === 'wins')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN wins INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!userColumns.some((column) => column.name === 'losses')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN losses INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!userColumns.some((column) => column.name === 'account_status')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE'")
+    }
+    if (!userColumns.some((column) => column.name === 'deleted_at')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT')
+    }
+    if (!userColumns.some((column) => column.name === 'deletion_reason')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN deletion_reason TEXT')
+    }
+
+    const questionColumns = this.db.prepare('PRAGMA table_info(questions)')
+      .all() as Array<{ name: string }>
+    if (!questionColumns.some((column) => column.name === 'exam_id')) {
+      this.db.exec('ALTER TABLE questions ADD COLUMN exam_id TEXT REFERENCES exams(id) ON DELETE SET NULL')
+    }
+
+    const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)')
+      .all() as Array<{ name: string }>
+    if (!sessionColumns.some((column) => column.name === 'last_seen_at')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT ''")
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS sessions_presence_idx
+      ON sessions(user_id, expires_at, last_seen_at)
+    `)
+    this.purgeLegacyPermanentlyDeletedUsers()
+  }
+
+  private purgeLegacyPermanentlyDeletedUsers() {
+    const legacyUser = this.db.prepare(`
+      SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid' LIMIT 1
+    `).get()
+    if (!legacyUser) return
+
+    const founder = this.db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+    ).get() as { value: string } | undefined
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare(`
+        DELETE FROM duel_matches
+        WHERE player_one_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+          OR player_two_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        UPDATE duel_matches SET winner_id = NULL
+        WHERE winner_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM duel_answers
+        WHERE player_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM duel_queue
+        WHERE player_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM quiz_runs
+        WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM admin_user_notes
+        WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+          OR author_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM chat_messages
+        WHERE sender_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        UPDATE chat_messages SET deleted_by = NULL
+        WHERE deleted_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM admin_audit
+        WHERE actor_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        UPDATE admin_audit SET target_id = NULL
+        WHERE target_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM ai_interactions
+        WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.db.prepare(`
+        DELETE FROM google_registration_tokens
+        WHERE email IN (SELECT email FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      if (founder) {
+        this.db.prepare(`
+          UPDATE exams SET created_by = ?
+          WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+        `).run(founder.value)
+        this.db.prepare(`
+          UPDATE learning_materials SET created_by = ?
+          WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+        `).run(founder.value)
+      } else {
+        this.db.prepare(`
+          DELETE FROM learning_materials
+          WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+        `).run()
+        this.db.prepare(`
+          DELETE FROM exams
+          WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+        `).run()
+      }
+      this.db.prepare(`
+        DELETE FROM users WHERE email LIKE 'deleted-%@deleted.invalid'
+      `).run()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  onModuleDestroy() {
+    this.db.close()
+  }
+}

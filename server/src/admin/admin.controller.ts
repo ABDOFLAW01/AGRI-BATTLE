@@ -1,0 +1,734 @@
+import {
+  Body,
+  ConflictException,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  Headers,
+  Inject,
+  BadRequestException,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  UnauthorizedException,
+  UploadedFile,
+  UseInterceptors,
+  ValidationPipe,
+} from '@nestjs/common'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
+import { FileInterceptor } from '@nestjs/platform-express'
+import { diskStorage } from 'multer'
+import { basename, dirname, resolve } from 'node:path'
+import { AuthService } from '../auth/auth.service'
+import { getSessionToken } from '../auth/session-cookie'
+import { eraseAccountData } from '../database/account-deletion'
+import { DatabaseService } from '../database/database.service'
+import {
+  AddFounderDto,
+  AddUserNoteDto,
+  CreateExamDto,
+  CreateMaterialDto,
+  RemoveAccountDto,
+  UpdateAdminUserDto,
+  UpdateExamStatusDto,
+} from './admin.dto'
+
+const uploadExtensions = new Map<string, string>([
+  ['application/pdf', '.pdf'],
+  ['image/jpeg', '.jpg'],
+  ['image/png', '.png'],
+  ['image/webp', '.webp'],
+  ['video/mp4', '.mp4'],
+  ['video/webm', '.webm'],
+])
+
+const ONLINE_WINDOW_MS = 2 * 60 * 1000
+
+function materialsDirectory() {
+  const databasePath = resolve(process.env.AGRI_BATTLE_DB ?? '.data/agri-battle.sqlite')
+  return resolve(dirname(databasePath), 'materials')
+}
+
+@Controller('api/admin')
+export class AdminController {
+  constructor(
+    @Inject(AuthService)
+    private readonly authService: AuthService,
+    @Inject(DatabaseService)
+    private readonly database: DatabaseService,
+  ) {}
+
+  @Get('users')
+  listUsers(@Headers('cookie') cookieHeader?: string) {
+    this.requireFounder(cookieHeader)
+    const now = new Date().toISOString()
+    const activeSince = new Date(Date.now() - ONLINE_WINDOW_MS).toISOString()
+    const primaryFounder = this.database.db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+    ).get() as { value: string } | undefined
+    const users = this.database.db.prepare(`
+      SELECT id, email, display_name, role, points, target_points, wins, losses,
+        account_status, created_at, deleted_at, deletion_reason,
+        EXISTS (
+          SELECT 1 FROM sessions s
+          WHERE s.user_id = users.id AND s.expires_at > ? AND s.last_seen_at >= ?
+        ) AS is_online
+      FROM users
+      ORDER BY CASE WHEN role = 'FOUNDER' THEN 0 ELSE 1 END, created_at DESC
+    `).all(now, activeSince)
+    const notes = this.database.db.prepare(`
+      SELECT n.id, n.user_id, n.note, n.created_at, author.display_name AS author_name
+      FROM admin_user_notes n
+      JOIN users author ON author.id = n.author_id
+      ORDER BY n.created_at DESC
+      LIMIT 1000
+    `).all()
+    const notesByUser = new Map<string, Array<{ id: string; note: string; authorName: string; createdAt: string }>>()
+    for (const note of notes) {
+      const userId = String(note.user_id)
+      const current = notesByUser.get(userId) ?? []
+      current.push({
+        id: String(note.id),
+        note: String(note.note),
+        authorName: String(note.author_name),
+        createdAt: String(note.created_at),
+      })
+      notesByUser.set(userId, current)
+    }
+    return { users: users.map((row) => ({
+      id: String(row.id),
+      email: String(row.email),
+      displayName: String(row.display_name),
+      role: row.role === 'FOUNDER' ? 'FOUNDER' as const : 'PLAYER' as const,
+      points: Number(row.points),
+      targetPoints: Number(row.target_points),
+      wins: Number(row.wins),
+      losses: Number(row.losses),
+      notes: notesByUser.get(String(row.id)) ?? [],
+      status: String(row.account_status),
+      isOnline: Number(row.is_online) === 1,
+      createdAt: String(row.created_at),
+      deletedAt: row.deleted_at === null ? null : String(row.deleted_at),
+      deletionReason: row.deletion_reason === null ? null : String(row.deletion_reason),
+      isPrimaryFounder: String(row.id) === primaryFounder?.value,
+    })), primaryFounderId: primaryFounder?.value ?? null }
+  }
+
+  @Patch('users/:id')
+  updateAccountTarget(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: UpdateAdminUserDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: UpdateAdminUserDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const updated = this.database.db.prepare(`
+      UPDATE users SET target_points = ?
+      WHERE id = ? AND account_status = 'ACTIVE'
+    `).run(body.targetPoints, targetId)
+    if (updated.changes === 0) throw new NotFoundException('الحساب النشط غير موجود.')
+    this.database.db.prepare(`
+      INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+      VALUES (?, ?, ?, 'ACCOUNT_TARGET_UPDATED', ?, ?)
+    `).run(
+      randomUUID(),
+      actor.id,
+      targetId,
+      `Target points set to ${body.targetPoints}`,
+      new Date().toISOString(),
+    )
+    return { success: true, targetPoints: body.targetPoints }
+  }
+
+  @Patch('users/:id/restore')
+  restoreAccount(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const target = this.database.db.prepare(`
+      SELECT id, account_status FROM users WHERE id = ?
+    `).get(targetId) as { id: string; account_status: string } | undefined
+    if (!target || target.account_status !== 'DELETED') {
+      throw new NotFoundException('الحساب المعطّل غير موجود.')
+    }
+    const restoredAt = new Date().toISOString()
+    this.database.db.exec('BEGIN IMMEDIATE')
+    try {
+      const restored = this.database.db.prepare(`
+        UPDATE users SET account_status = 'ACTIVE', deleted_at = NULL, deletion_reason = NULL
+        WHERE id = ? AND account_status = 'DELETED' AND email NOT LIKE '%@deleted.invalid'
+      `).run(targetId)
+      if (restored.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      this.database.db.prepare(`
+        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+        VALUES (?, ?, ?, 'ACCOUNT_RESTORED', ?, ?)
+      `).run(randomUUID(), actor.id, targetId, 'Account reactivated by founder', restoredAt)
+      this.database.db.exec('COMMIT')
+    } catch (error) {
+      this.database.db.exec('ROLLBACK')
+      throw error
+    }
+    return { success: true }
+  }
+
+  @Post('users/:id/notes')
+  addAccountNote(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: AddUserNoteDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: AddUserNoteDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const target = this.database.db.prepare('SELECT id FROM users WHERE id = ?').get(targetId)
+    if (!target) throw new NotFoundException('الحساب غير موجود.')
+    const id = randomUUID()
+    const createdAt = new Date().toISOString()
+    const note = body.note.trim()
+    this.database.db.prepare(`
+      INSERT INTO admin_user_notes (id, user_id, author_id, note, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(id, targetId, actor.id, note, createdAt)
+    this.database.db.prepare(`
+      INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+      VALUES (?, ?, ?, 'ACCOUNT_NOTE_ADDED', ?, ?)
+    `).run(randomUUID(), actor.id, targetId, note.slice(0, 500), createdAt)
+    return { note: { id, note, authorName: actor.displayName, createdAt } }
+  }
+
+  @Get('chat/messages')
+  listChatMessages(@Headers('cookie') cookieHeader?: string) {
+    this.requireFounder(cookieHeader)
+    const messages = this.database.db.prepare(`
+      SELECT m.id, m.sender_id, sender.display_name AS sender_name, sender.email,
+        m.content, m.created_at, m.deleted_at, m.deletion_reason
+      FROM chat_messages m
+      JOIN users sender ON sender.id = m.sender_id
+      ORDER BY m.created_at DESC
+      LIMIT 100
+    `).all().map((row) => ({
+      id: String(row.id),
+      senderId: String(row.sender_id),
+      senderName: String(row.sender_name),
+      senderEmail: String(row.email),
+      content: String(row.content),
+      createdAt: String(row.created_at),
+      deleted: row.deleted_at !== null,
+      deletedAt: row.deleted_at === null ? null : String(row.deleted_at),
+      deletionReason: row.deletion_reason === null ? null : String(row.deletion_reason),
+    }))
+    return { messages }
+  }
+
+  @Get('ai-interactions')
+  listAiInteractions(@Headers('cookie') cookieHeader?: string) {
+    this.requireFounder(cookieHeader)
+    const interactions = this.database.db.prepare(`
+      SELECT i.id, i.question, i.response, i.mode, i.created_at,
+        u.display_name AS user_name, u.email AS user_email
+      FROM ai_interactions i
+      LEFT JOIN users u ON u.id = i.user_id
+      ORDER BY i.created_at DESC
+      LIMIT 100
+    `).all().map((row) => ({
+      id: String(row.id),
+      question: String(row.question),
+      response: String(row.response),
+      mode: String(row.mode),
+      createdAt: String(row.created_at),
+      userName: row.user_name === null ? 'زائر' : String(row.user_name),
+      userEmail: row.user_email === null ? null : String(row.user_email),
+    }))
+    return { interactions }
+  }
+
+  @Get('exams')
+  listExams(@Headers('cookie') cookieHeader?: string) {
+    this.requireFounder(cookieHeader)
+    const exams = this.database.db.prepare(`
+      SELECT e.id, e.title, e.subject, e.description, e.time_limit_seconds,
+        e.status, e.created_at, e.updated_at, COUNT(q.id) AS question_count
+      FROM exams e
+      LEFT JOIN questions q ON q.exam_id = e.id
+      GROUP BY e.id
+      ORDER BY e.created_at DESC
+    `).all().map((row) => ({
+      id: String(row.id),
+      title: String(row.title),
+      subject: String(row.subject),
+      description: String(row.description),
+      timeLimitSeconds: Number(row.time_limit_seconds),
+      status: String(row.status),
+      questionCount: Number(row.question_count),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }))
+    return { exams }
+  }
+
+  @Post('exams')
+  createExam(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Body(new ValidationPipe({
+      expectedType: CreateExamDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: CreateExamDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const id = randomUUID()
+    const createdAt = new Date().toISOString()
+    this.database.db.prepare(`
+      INSERT INTO exams (id, title, subject, description, time_limit_seconds, status, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)
+    `).run(
+      id,
+      body.title.trim(),
+      body.subject.trim(),
+      body.description?.trim() ?? '',
+      body.timeLimitSeconds ?? 1800,
+      actor.id,
+      createdAt,
+      createdAt,
+    )
+    this.recordAudit(actor.id, null, 'EXAM_CREATED', body.title.trim(), createdAt)
+    return { exam: { id, title: body.title.trim(), subject: body.subject.trim(), status: 'DRAFT', questionCount: 0 } }
+  }
+
+  @Patch('exams/:id/status')
+  updateExamStatus(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') examId: string,
+    @Body(new ValidationPipe({
+      expectedType: UpdateExamStatusDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: UpdateExamStatusDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    if (body.status === 'PUBLISHED') {
+      const questionCount = this.database.db.prepare(
+        'SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?',
+      ).get(examId) as { count: number }
+      if (Number(questionCount.count) === 0) {
+        throw new ConflictException('أضف سؤالًا واحدًا على الأقل قبل نشر الامتحان.')
+      }
+    }
+    const updatedAt = new Date().toISOString()
+    const updated = this.database.db.prepare(`
+      UPDATE exams SET status = ?, updated_at = ? WHERE id = ?
+    `).run(body.status, updatedAt, examId)
+    if (updated.changes === 0) throw new NotFoundException('الامتحان غير موجود.')
+    this.recordAudit(actor.id, null, 'EXAM_STATUS_UPDATED', body.status, updatedAt)
+    return { success: true, status: body.status }
+  }
+
+  @Delete('exams/:id')
+  deleteExam(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') examId: string,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const exam = this.database.db.prepare('SELECT title FROM exams WHERE id = ?').get(examId) as { title: string } | undefined
+    if (!exam) throw new NotFoundException('الامتحان غير موجود.')
+    const linkedQuestions = this.database.db.prepare('SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?')
+      .get(examId) as { count: number }
+    if (Number(linkedQuestions.count) > 0) {
+      throw new ConflictException('انقل الأسئلة المرتبطة أو احذفها قبل حذف الامتحان.')
+    }
+    this.database.db.prepare('DELETE FROM exams WHERE id = ?').run(examId)
+    this.recordAudit(actor.id, null, 'EXAM_DELETED', exam.title, new Date().toISOString())
+    return { success: true }
+  }
+
+  @Get('materials')
+  listMaterials(@Headers('cookie') cookieHeader?: string) {
+    this.requireFounder(cookieHeader)
+    return { materials: this.loadMaterials() }
+  }
+
+  @Post('materials')
+  createMaterial(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Body(new ValidationPipe({
+      expectedType: CreateMaterialDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: CreateMaterialDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const id = randomUUID()
+    const createdAt = new Date().toISOString()
+    this.database.db.prepare(`
+      INSERT INTO learning_materials
+        (id, title, subject, content_type, description, external_url, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      body.title.trim(),
+      body.subject.trim(),
+      body.contentType,
+      body.description?.trim() ?? '',
+      body.externalUrl?.trim() ?? '',
+      actor.id,
+      createdAt,
+      createdAt,
+    )
+    this.recordAudit(actor.id, null, 'MATERIAL_CREATED', body.title.trim(), createdAt)
+    return { material: this.loadMaterial(id) }
+  }
+
+  @Post('materials/:id/file')
+  @UseInterceptors(FileInterceptor('file', {
+    storage: diskStorage({
+      destination: (_request, _file, callback) => {
+        const directory = materialsDirectory()
+        try {
+          mkdirSync(directory, { recursive: true })
+          callback(null, directory)
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error('تعذّر إنشاء مجلد المواد.'), directory)
+        }
+      },
+      filename: (_request, file, callback) => {
+        const extension = uploadExtensions.get(file.mimetype)
+        callback(null, `${randomUUID()}${extension ?? '.bin'}`)
+      },
+    }),
+    limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+    fileFilter: (_request, file, callback) => {
+      callback(uploadExtensions.has(file.mimetype) ? null : new BadRequestException('نوع الملف غير مسموح.'), uploadExtensions.has(file.mimetype))
+    },
+  }))
+  uploadMaterialFile(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') materialId: string,
+    @UploadedFile() file: { filename: string; mimetype: string; size: number; path: string } | undefined,
+  ) {
+    try {
+      const actor = this.requireFounder(cookieHeader)
+      if (!file) throw new BadRequestException('اختر ملف PDF أو صورة أو فيديو مدعومًا.')
+      const material = this.database.db.prepare(`
+        SELECT title, content_type, file_name FROM learning_materials WHERE id = ?
+      `).get(materialId) as { title: string; content_type: string; file_name: string | null } | undefined
+      if (!material) throw new NotFoundException('المادة غير موجودة.')
+      if (material.file_name) throw new ConflictException('يوجد ملف مرفق بالفعل؛ احذف المادة وأعد إنشاءها لاستبداله.')
+      const compatible = material.content_type === 'book'
+        ? file.mimetype === 'application/pdf'
+        : material.content_type === 'image'
+          ? file.mimetype.startsWith('image/')
+          : material.content_type === 'video'
+            ? file.mimetype.startsWith('video/')
+            : true
+      if (!compatible) throw new BadRequestException('نوع الملف لا يطابق تصنيف المادة.')
+      const updatedAt = new Date().toISOString()
+      this.database.db.prepare(`
+        UPDATE learning_materials SET file_name = ?, file_mime = ?, file_size = ?, updated_at = ?
+        WHERE id = ?
+      `).run(file.filename, file.mimetype, file.size, updatedAt, materialId)
+      this.recordAudit(actor.id, null, 'MATERIAL_FILE_UPLOADED', `${material.title}: ${basename(file.filename)}`, updatedAt)
+      return { material: this.loadMaterial(materialId) }
+    } catch (error) {
+      if (file && existsSync(file.path)) unlinkSync(file.path)
+      throw error
+    }
+  }
+
+  @Patch('materials/:id/publish')
+  publishMaterial(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') materialId: string,
+    @Body('published') published: boolean,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    if (typeof published !== 'boolean') throw new ConflictException('قيمة النشر غير صالحة.')
+    const updatedAt = new Date().toISOString()
+    const updated = this.database.db.prepare(`
+      UPDATE learning_materials SET is_published = ?, updated_at = ? WHERE id = ?
+    `).run(published ? 1 : 0, updatedAt, materialId)
+    if (updated.changes === 0) throw new NotFoundException('المادة غير موجودة.')
+    this.recordAudit(actor.id, null, published ? 'MATERIAL_PUBLISHED' : 'MATERIAL_UNPUBLISHED', '', updatedAt)
+    return { success: true, published }
+  }
+
+  @Delete('materials/:id')
+  deleteMaterial(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') materialId: string,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const material = this.database.db.prepare(`
+      SELECT title, file_name FROM learning_materials WHERE id = ?
+    `).get(materialId) as { title: string; file_name: string | null } | undefined
+    if (!material) throw new NotFoundException('المادة غير موجودة.')
+    this.database.db.prepare('DELETE FROM learning_materials WHERE id = ?').run(materialId)
+    if (material.file_name) {
+      const filePath = resolve(this.database.materialsDirectory, material.file_name)
+      if (dirname(filePath) === this.database.materialsDirectory && existsSync(filePath)) unlinkSync(filePath)
+    }
+    this.recordAudit(actor.id, null, 'MATERIAL_DELETED', material.title, new Date().toISOString())
+    return { success: true }
+  }
+
+  @Patch('founders')
+  addFounder(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Body(new ValidationPipe({
+      expectedType: AddFounderDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: AddFounderDto,
+  ) {
+    const actor = this.requirePrimaryFounder(cookieHeader)
+    const email = body.email.trim().toLowerCase()
+    const target = this.database.db.prepare(`
+      SELECT id, role, account_status FROM users WHERE email = ?
+    `).get(email) as { id: string; role: 'PLAYER' | 'FOUNDER'; account_status: string } | undefined
+    if (!target || target.account_status !== 'ACTIVE') {
+      throw new NotFoundException('لا يوجد حساب نشط بهذا البريد. يجب أن ينشئ صاحبه حسابًا أولًا.')
+    }
+    if (target.role === 'FOUNDER') throw new ConflictException('هذا الحساب مؤسس بالفعل.')
+    if (target.id === actor.id) throw new ConflictException('لا يمكن تغيير رتبة حسابك بهذه العملية.')
+
+    const createdAt = new Date().toISOString()
+    this.database.db.exec('BEGIN IMMEDIATE')
+    try {
+      const promoted = this.database.db.prepare("UPDATE users SET role = 'FOUNDER' WHERE id = ? AND account_status = 'ACTIVE' AND role = 'PLAYER'")
+        .run(target.id)
+      if (promoted.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      this.database.db.prepare(`
+        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+        VALUES (?, ?, ?, 'FOUNDER_GRANTED', ?, ?)
+      `).run(randomUUID(), actor.id, target.id, `Founder role granted to ${email}`, createdAt)
+      this.database.db.exec('COMMIT')
+    } catch (error) {
+      this.database.db.exec('ROLLBACK')
+      throw error
+    }
+    return { success: true, userId: target.id, email }
+  }
+
+  @Delete('users/:id')
+  removeAccount(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: RemoveAccountDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: RemoveAccountDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const primaryFounder = this.database.db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+    ).get() as { value: string } | undefined
+    if (primaryFounder?.value === targetId) {
+      throw new ForbiddenException('لا يمكن حذف حساب المؤسس الأساسي.')
+    }
+    if (actor.id === targetId) throw new ConflictException('لا يمكن حذف حسابك الحالي.')
+
+    const target = this.database.db.prepare(`
+      SELECT id, account_status FROM users WHERE id = ?
+    `).get(targetId) as { id: string; account_status: string } | undefined
+    if (!target || target.account_status !== 'ACTIVE') {
+      throw new NotFoundException('الحساب غير موجود أو سبق تعطيله.')
+    }
+
+    const deletedAt = new Date().toISOString()
+    this.database.db.exec('BEGIN IMMEDIATE')
+    try {
+      const removed = this.database.db.prepare(`
+        UPDATE users SET account_status = 'DELETED', deleted_at = ?, deletion_reason = ?
+        WHERE id = ? AND account_status = 'ACTIVE'
+      `).run(deletedAt, body.reason.trim(), targetId)
+      if (removed.changes !== 1) throw new NotFoundException('الحساب غير موجود أو سبق تعطيله.')
+      this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
+      this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(targetId)
+      this.database.db.prepare(`
+        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+        VALUES (?, ?, ?, 'ACCOUNT_REMOVED', ?, ?)
+      `).run(randomUUID(), actor.id, targetId, body.reason.trim(), deletedAt)
+      this.database.db.exec('COMMIT')
+    } catch (error) {
+      this.database.db.exec('ROLLBACK')
+      throw error
+    }
+    return { success: true }
+  }
+
+  @Delete('users/:id/permanent')
+  permanentlyDeleteAccount(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: RemoveAccountDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: RemoveAccountDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const primaryFounder = this.database.db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+    ).get() as { value: string } | undefined
+    if (primaryFounder?.value === targetId) {
+      throw new ForbiddenException('لا يمكن حذف حساب المؤسس الأساسي.')
+    }
+    if (actor.id === targetId) throw new ConflictException('لا يمكن حذف حسابك الحالي.')
+
+    const target = this.database.db.prepare(`
+      SELECT id, avatar_file_name FROM users WHERE id = ?
+    `).get(targetId) as { id: string; avatar_file_name: string | null } | undefined
+    if (!target) throw new NotFoundException('الحساب غير موجود.')
+
+    const deletedAt = new Date().toISOString()
+    const auditReason = body.reason.trim()
+    this.database.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.database.db.prepare('DELETE FROM admin_audit WHERE actor_id = ?').run(targetId)
+      this.database.db.prepare('UPDATE admin_audit SET target_id = NULL WHERE target_id = ?')
+        .run(targetId)
+      this.database.db.prepare(`
+        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+        VALUES (?, ?, ?, 'ACCOUNT_PERMANENTLY_DELETED', ?, ?)
+      `).run(randomUUID(), actor.id, null, auditReason, deletedAt)
+      const erased = eraseAccountData(this.database.db, targetId, actor.id)
+      if (erased.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      this.database.db.exec('COMMIT')
+    } catch (error) {
+      this.database.db.exec('ROLLBACK')
+      throw error
+    }
+    this.removeAvatarFile(target.avatar_file_name)
+    return { success: true, deleted: true }
+  }
+
+  @Delete('chat/messages/:id')
+  removeChatMessage(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+    @Body(new ValidationPipe({
+      expectedType: RemoveAccountDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: RemoveAccountDto,
+  ) {
+    const actor = this.requireFounder(cookieHeader)
+    const removedAt = new Date().toISOString()
+    this.database.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = this.database.db.prepare(`
+        UPDATE chat_messages SET content = '', deleted_at = ?, deleted_by = ?, deletion_reason = ?
+        WHERE id = ? AND deleted_at IS NULL
+      `).run(removedAt, actor.id, body.reason.trim(), messageId)
+      if (result.changes === 0) throw new NotFoundException('الرسالة غير موجودة أو سبق حذفها.')
+      this.database.db.prepare(`
+        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+        SELECT ?, ?, sender_id, 'CHAT_MESSAGE_REMOVED', ?, ? FROM chat_messages WHERE id = ?
+      `).run(randomUUID(), actor.id, body.reason.trim(), removedAt, messageId)
+      this.database.db.exec('COMMIT')
+    } catch (error) {
+      this.database.db.exec('ROLLBACK')
+      throw error
+    }
+    return { success: true }
+  }
+
+  @Get('audit')
+  listAudit(@Headers('cookie') cookieHeader?: string) {
+    this.requireFounder(cookieHeader)
+    const entries = this.database.db.prepare(`
+      SELECT a.id, a.action, a.reason, a.created_at,
+        actor.display_name AS actor_name, target.display_name AS target_name
+      FROM admin_audit a
+      JOIN users actor ON actor.id = a.actor_id
+      LEFT JOIN users target ON target.id = a.target_id
+      ORDER BY a.created_at DESC LIMIT 100
+    `).all().map((row) => ({
+      id: String(row.id),
+      action: String(row.action),
+      reason: String(row.reason),
+      createdAt: String(row.created_at),
+      actorName: String(row.actor_name),
+      targetName: row.target_name === null ? null : String(row.target_name),
+    }))
+    return { entries }
+  }
+
+  private loadMaterials() {
+    return this.database.db.prepare(`
+      SELECT id, title, subject, content_type, description, external_url,
+        file_name, file_mime, file_size, is_published, created_at, updated_at
+      FROM learning_materials
+      ORDER BY updated_at DESC
+      LIMIT 500
+    `).all().map((row) => ({
+      id: String(row.id),
+      title: String(row.title),
+      subject: String(row.subject),
+      contentType: String(row.content_type),
+      description: String(row.description),
+      externalUrl: String(row.external_url),
+      fileUrl: row.file_name === null ? null : `/api/materials/${encodeURIComponent(String(row.id))}/file`,
+      fileMime: row.file_mime === null ? null : String(row.file_mime),
+      fileSize: row.file_size === null ? null : Number(row.file_size),
+      published: Number(row.is_published) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }))
+  }
+
+  private loadMaterial(id: string) {
+    return this.loadMaterials().find((material) => material.id === id) ?? null
+  }
+
+  private recordAudit(actorId: string, targetId: string | null, action: string, reason: string, createdAt: string) {
+    this.database.db.prepare(`
+      INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(randomUUID(), actorId, targetId, action, reason, createdAt)
+  }
+
+  private removeAvatarFile(fileName: string | null) {
+    if (!fileName || basename(fileName) !== fileName) return
+    const filePath = resolve(this.database.avatarsDirectory, fileName)
+    if (dirname(filePath) === this.database.avatarsDirectory && existsSync(filePath)) {
+      unlinkSync(filePath)
+    }
+  }
+
+  private requireFounder(cookieHeader: string | undefined) {
+    const user = this.authService.getUserForSession(getSessionToken(cookieHeader))
+    if (!user) throw new UnauthorizedException('سجّل الدخول أولًا.')
+    if (user.role !== 'FOUNDER') throw new ForbiddenException('هذه العملية متاحة للمؤسسين فقط.')
+    return user
+  }
+
+  private requirePrimaryFounder(cookieHeader: string | undefined) {
+    const user = this.requireFounder(cookieHeader)
+    const primaryFounder = this.database.db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+    ).get() as { value: string } | undefined
+    if (primaryFounder?.value !== user.id) {
+      throw new ForbiddenException('إضافة مؤسسين جدد متاحة للمؤسس الأساسي فقط.')
+    }
+    return user
+  }
+}

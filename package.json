@@ -1,0 +1,42 @@
+{
+  "name": "agri-battle",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n WEB,API -c cyan,magenta \"vite\" \"tsx watch --tsconfig tsconfig.server.json server/src/main.ts\"",
+    "dev:web": "vite",
+    "dev:api": "tsx watch --tsconfig tsconfig.server.json server/src/main.ts",
+    "founder:setup": "tsx --tsconfig tsconfig.server.json server/src/scripts/create-founder.ts",
+    "build": "tsc -b && tsc --noEmit --project tsconfig.server.json && vite build",
+    "lint": "oxlint",
+    "test:api": "tsx --tsconfig tsconfig.server.json --test server/test/auth.service.test.ts server/test/auth.http.test.ts server/test/arena.http.test.ts server/test/admin-chat.http.test.ts",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.5.1",
+    "@nestjs/core": "^12.5.1",
+    "@nestjs/platform-express": "^12.5.1",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.15.1",
+    "nodemailer": "^10.6.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^24.19.2",
+    "@types/nodemailer": "^8.0.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "concurrently": "^10.0.7",
+    "oxlint": "^1.90.0",
+    "tsx": "^4.23.15",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.6"
+  }
+}

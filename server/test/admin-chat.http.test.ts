@@ -1,0 +1,615 @@
+import 'reflect-metadata'
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AddressInfo } from 'node:net'
+
+const temporaryDirectory = mkdtempSync(join(tmpdir(), 'agri-battle-admin-chat-'))
+process.env.AGRI_BATTLE_DB = join(temporaryDirectory, 'admin-chat.sqlite')
+process.env.FOUNDER_SETUP_SECRET = 'test-only-admin-chat-secret'
+delete process.env.CHATBOT_API_KEY
+delete process.env.CHATBOT_API_URL
+delete process.env.CHATBOT_MODEL
+
+const [{ NestFactory }, { ValidationPipe }, { AppModule }] = await Promise.all([
+  import('@nestjs/core'),
+  import('@nestjs/common'),
+  import('../src/app.module'),
+])
+const app = await NestFactory.create(AppModule, { logger: ['error'] })
+app.useGlobalPipes(new ValidationPipe({
+  whitelist: true,
+  forbidNonWhitelisted: true,
+  transform: true,
+}))
+await app.listen(0, '127.0.0.1')
+const address = app.getHttpServer().address() as AddressInfo | null
+if (!address || typeof address === 'string') {
+  throw new Error('Test server did not bind to a TCP port.')
+}
+
+const baseUrl = `http://127.0.0.1:${address.port}`
+
+after(async () => {
+  await app.close()
+  rmSync(temporaryDirectory, { recursive: true, force: true })
+})
+
+test('founders can promote accounts, moderate chat, restore disabled users, and erase personal data', async () => {
+  const primaryResponse = await fetch(`${baseUrl}/api/auth/founder/bootstrap`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-founder-setup-secret': 'test-only-admin-chat-secret',
+    },
+    body: JSON.stringify({
+      email: 'primary-founder@example.test',
+      password: 'a-strong-primary-founder-password',
+    }),
+  })
+  assert.equal(primaryResponse.status, 201)
+  const primaryBody = await primaryResponse.json() as { user: { id: string; role: string } }
+  const primaryId = primaryBody.user.id
+  const primaryCookie = primaryResponse.headers.get('set-cookie')!.split(';', 1)[0]
+  assert.equal(primaryBody.user.role, 'FOUNDER')
+  const primaryProfileResponse = await fetch(`${baseUrl}/api/profile/me`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const primaryProfile = await primaryProfileResponse.json() as { profile: { isPrimaryFounder: boolean } }
+  assert.equal(primaryProfile.profile.isPrimaryFounder, true)
+
+  const playerResponse = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'cofounder@example.test',
+      displayName: 'Future Founder',
+      phoneNumber: '+20105550106',
+      password: 'a-strong-cofounder-password',
+    }),
+  })
+  assert.equal(playerResponse.status, 201)
+  const playerBody = await playerResponse.json() as { user: { id: string } }
+  const playerId = playerBody.user.id
+  const playerCookie = playerResponse.headers.get('set-cookie')!.split(';', 1)[0]
+
+  const memberResponse = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'member@example.test',
+      displayName: 'Abusive Member',
+      phoneNumber: '+20105550107',
+      password: 'a-strong-member-password',
+    }),
+  })
+  assert.equal(memberResponse.status, 201)
+  const memberBody = await memberResponse.json() as { user: { id: string } }
+  const memberId = memberBody.user.id
+  const memberCookie = memberResponse.headers.get('set-cookie')!.split(';', 1)[0]
+
+  const targetUpdate = await fetch(`${baseUrl}/api/admin/users/${memberId}`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetPoints: 250 }),
+  })
+  assert.equal(targetUpdate.status, 200)
+  const noteResponse = await fetch(`${baseUrl}/api/admin/users/${memberId}/notes`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'Follow up on the study plan.' }),
+  })
+  assert.equal(noteResponse.status, 201)
+  const noteBody = await noteResponse.json() as { note: { note: string; authorName: string } }
+  assert.equal(noteBody.note.note, 'Follow up on the study plan.')
+  assert.equal(noteBody.note.authorName, 'الحداد')
+
+  const examResponse = await fetch(`${baseUrl}/api/admin/exams`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Plant Biology Midterm',
+      subject: 'Plant Biology',
+      description: 'Midterm review',
+      timeLimitSeconds: 1800,
+    }),
+  })
+  assert.equal(examResponse.status, 201)
+  const examBody = await examResponse.json() as { exam: { id: string; status: string } }
+  assert.equal(examBody.exam.status, 'DRAFT')
+  const examQuestionResponse = await fetch(`${baseUrl}/api/admin/questions`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      examId: examBody.exam.id,
+      prompt: 'Which pigment captures light?',
+      subject: 'Plant Biology',
+      difficulty: 'easy',
+      choices: ['Chlorophyll', 'Cellulose', 'Starch', 'Lignin'],
+      correctIndex: 0,
+    }),
+  })
+  assert.equal(examQuestionResponse.status, 201)
+  const publishExamResponse = await fetch(`${baseUrl}/api/admin/exams/${examBody.exam.id}/status`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'PUBLISHED' }),
+  })
+  assert.equal(publishExamResponse.status, 200)
+  const examsListResponse = await fetch(`${baseUrl}/api/admin/exams`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const examsList = await examsListResponse.json() as { exams: Array<{ id: string; questionCount: number; status: string }> }
+  assert.equal(examsList.exams[0].id, examBody.exam.id)
+  assert.equal(examsList.exams[0].questionCount, 1)
+  assert.equal(examsList.exams[0].status, 'PUBLISHED')
+
+  const materialResponse = await fetch(`${baseUrl}/api/admin/materials`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Plant Biology Textbook',
+      subject: 'Plant Biology',
+      contentType: 'book',
+      description: 'Course reading',
+    }),
+  })
+  assert.equal(materialResponse.status, 201)
+  const materialBody = await materialResponse.json() as { material: { id: string; published: boolean } }
+  const upload = new FormData()
+  upload.append('file', new Blob(['%PDF-1.4 test content'], { type: 'application/pdf' }), 'plant-biology.pdf')
+  const materialUploadResponse = await fetch(`${baseUrl}/api/admin/materials/${materialBody.material.id}/file`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie },
+    body: upload,
+  })
+  assert.equal(materialUploadResponse.status, 201)
+  const uploadedBody = await materialUploadResponse.json() as { material: { fileUrl: string | null } }
+  assert.ok(uploadedBody.material.fileUrl)
+  const publishMaterialResponse = await fetch(`${baseUrl}/api/admin/materials/${materialBody.material.id}/publish`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ published: true }),
+  })
+  assert.equal(publishMaterialResponse.status, 200)
+  const publicMaterialsResponse = await fetch(`${baseUrl}/api/materials`)
+  const publicMaterials = await publicMaterialsResponse.json() as { materials: Array<{ id: string; fileUrl: string | null }> }
+  const publicMaterial = publicMaterials.materials.find((material) => material.id === materialBody.material.id)
+  if (!publicMaterial?.fileUrl) throw new Error('Published material file was not returned.')
+  const publicFileResponse = await fetch(`${baseUrl}${publicMaterial.fileUrl}`)
+  assert.equal(publicFileResponse.status, 200)
+  assert.match(publicFileResponse.headers.get('content-type') ?? '', /application\/pdf/)
+  assert.match(await publicFileResponse.text(), /PDF-1\.4/)
+
+  const tutorResponse = await fetch(`${baseUrl}/api/chatbot/message`, {
+    method: 'POST',
+    headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'Explain photosynthesis.' }] }),
+  })
+  assert.equal(tutorResponse.status, 201)
+  const tutorBody = await tutorResponse.json() as { content: string; mode: string }
+  assert.equal(tutorBody.mode, 'local')
+  assert.match(tutorBody.content, /photosynthesis|البناء الضوئي/i)
+  const aiMonitorResponse = await fetch(`${baseUrl}/api/admin/ai-interactions`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const aiMonitorBody = await aiMonitorResponse.json() as {
+    interactions: Array<{ question: string; userName: string; response: string }>
+  }
+  assert.equal(aiMonitorBody.interactions[0].question, 'Explain photosynthesis.')
+  assert.equal(aiMonitorBody.interactions[0].userName, 'Abusive Member')
+  assert.match(aiMonitorBody.interactions[0].response, /photosynthesis|البناء الضوئي/i)
+
+  process.env.CHATBOT_MODEL = 'test-model'
+  try {
+    const incompleteProviderResponse = await fetch(`${baseUrl}/api/chatbot/message`, {
+      method: 'POST',
+      headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assistantType: 'tutor',
+        messages: [{ role: 'user', content: 'Explain photosynthesis.' }],
+      }),
+    })
+    assert.equal(incompleteProviderResponse.status, 503)
+  } finally {
+    delete process.env.CHATBOT_MODEL
+  }
+
+  const originalFetch = globalThis.fetch
+  const prompts: string[] = []
+  const providerLimits: number[] = []
+  const providerMessageCounts: number[] = []
+  process.env.CHATBOT_API_URL = 'https://provider.example/v1/chat/completions'
+  process.env.CHATBOT_API_KEY = 'test-provider-key'
+  process.env.CHATBOT_MODEL = 'test-model'
+  globalThis.fetch = async (input, init) => {
+    if (String(input) !== process.env.CHATBOT_API_URL) return originalFetch(input, init)
+    const request = JSON.parse(String(init?.body)) as {
+      messages: Array<{ role: string; content: string }>
+      max_tokens: number
+    }
+    prompts.push(request.messages[0].content)
+    providerLimits.push(request.max_tokens)
+    providerMessageCounts.push(request.messages.length)
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: 'Provider response' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    for (const assistantType of ['support', 'tutor'] as const) {
+      const aiResponse = await fetch(`${baseUrl}/api/chatbot/message`, {
+        method: 'POST',
+        headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          assistantType,
+          messages: Array.from({ length: 10 }, (_, index) => ({
+            role: index % 2 === 0 ? 'assistant' : 'user',
+            content: `Message ${index}`,
+          })),
+        }),
+      })
+      assert.equal(aiResponse.status, 201)
+      const aiBody = await aiResponse.json() as { content: string; mode: string }
+      assert.equal(aiBody.mode, 'ai')
+      assert.equal(aiBody.content, 'Provider response')
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    delete process.env.CHATBOT_API_URL
+    delete process.env.CHATBOT_API_KEY
+    delete process.env.CHATBOT_MODEL
+  }
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(providerLimits, [240, 480])
+  assert.deepEqual(providerMessageCounts, [7, 9])
+  assert.match(prompts[0], /مساعد منصة AGRI BATTLE/)
+  assert.match(prompts[1], /المعلّم الزراعي/)
+  assert.notEqual(prompts[0], prompts[1])
+
+  const defaultProviderFetch = globalThis.fetch
+  let defaultProviderRequest: { endpoint: string; model: string; hasTemperature: boolean } | null = null
+  process.env.CHATBOT_API_KEY = 'test-provider-key'
+  delete process.env.CHATBOT_API_URL
+  delete process.env.CHATBOT_MODEL
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === `${baseUrl}/api/chatbot/message`) return defaultProviderFetch(input, init)
+    const request = JSON.parse(String(init?.body)) as { model: string }
+    defaultProviderRequest = {
+      endpoint: String(input),
+      model: request.model,
+      hasTemperature: Object.prototype.hasOwnProperty.call(request, 'temperature'),
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: 'Gemini response' } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const defaultProviderResponse = await fetch(`${baseUrl}/api/chatbot/message`, {
+      method: 'POST',
+      headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assistantType: 'tutor',
+        messages: [{ role: 'user', content: 'Explain photosynthesis.' }],
+      }),
+    })
+    assert.equal(defaultProviderResponse.status, 201)
+    assert.deepEqual(defaultProviderRequest, {
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      model: 'gemini-3.6-flash',
+      hasTemperature: false,
+    })
+  } finally {
+    globalThis.fetch = defaultProviderFetch
+    delete process.env.CHATBOT_API_KEY
+    delete process.env.CHATBOT_API_URL
+    delete process.env.CHATBOT_MODEL
+  }
+
+  const providerErrorFetch = globalThis.fetch
+  const providerEndpoint = 'https://provider.example/v1/chat/completions'
+  process.env.CHATBOT_API_KEY = 'test-provider-key'
+  process.env.CHATBOT_API_URL = providerEndpoint
+  process.env.CHATBOT_MODEL = 'test-model'
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === `${baseUrl}/api/chatbot/message`) return providerErrorFetch(input, init)
+    return new Response(JSON.stringify({ error: { message: 'Invalid request' } }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+  try {
+    const providerErrorResponse = await fetch(`${baseUrl}/api/chatbot/message`, {
+      method: 'POST',
+      headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assistantType: 'tutor',
+        messages: [{ role: 'user', content: 'Explain photosynthesis.' }],
+      }),
+    })
+    assert.equal(providerErrorResponse.status, 503)
+    const providerErrorBody = await providerErrorResponse.json() as { message: string }
+    assert.match(providerErrorBody.message, /HTTP 400/)
+  } finally {
+    globalThis.fetch = providerErrorFetch
+    delete process.env.CHATBOT_API_KEY
+    delete process.env.CHATBOT_API_URL
+    delete process.env.CHATBOT_MODEL
+  }
+
+  const deniedAdminList = await fetch(`${baseUrl}/api/admin/users`, {
+    headers: { Cookie: playerCookie },
+  })
+  assert.equal(deniedAdminList.status, 403)
+
+  const promoteResponse = await fetch(`${baseUrl}/api/admin/founders`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cofounder@example.test' }),
+  })
+  assert.equal(promoteResponse.status, 200)
+
+  const promotedSession = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: playerCookie },
+  })
+  const promotedBody = await promotedSession.json() as { user: { role: string } }
+  assert.equal(promotedBody.user.role, 'FOUNDER')
+  const cofounderProfileResponse = await fetch(`${baseUrl}/api/profile/me`, {
+    headers: { Cookie: playerCookie },
+  })
+  const cofounderProfile = await cofounderProfileResponse.json() as { profile: { isPrimaryFounder: boolean } }
+  assert.equal(cofounderProfile.profile.isPrimaryFounder, false)
+  const renameCofounder = await fetch(`${baseUrl}/api/profile/me`, {
+    method: 'PATCH',
+    headers: { Cookie: playerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName: 'Future Founder Renamed', bio: '', avatarKey: 'leaf' }),
+  })
+  assert.equal(renameCofounder.status, 200)
+
+  const cofounderCannotPromote = await fetch(`${baseUrl}/api/admin/founders`, {
+    method: 'PATCH',
+    headers: { Cookie: playerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'member@example.test' }),
+  })
+  assert.equal(cofounderCannotPromote.status, 403)
+
+  const deniedChat = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { 'Content-Type': 'application/json' },
+  })
+  assert.equal(deniedChat.status, 401)
+
+  const sentResponse = await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Please keep the public chat respectful.' }),
+  })
+  assert.equal(sentResponse.status, 201)
+  const sentBody = await sentResponse.json() as { message: { id: string; senderName: string } }
+  assert.equal(sentBody.message.senderName, 'Abusive Member')
+
+  const moderationListResponse = await fetch(`${baseUrl}/api/admin/chat/messages`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const moderationList = await moderationListResponse.json() as {
+    messages: Array<{ id: string; senderEmail: string; content: string; deleted: boolean }>
+  }
+  assert.equal(moderationList.messages[0].senderEmail, 'member@example.test')
+  assert.equal(moderationList.messages[0].content, 'Please keep the public chat respectful.')
+  assert.equal(moderationList.messages[0].deleted, false)
+
+  const chatRead = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const chatBody = await chatRead.json() as { messages: Array<{ id: string; content: string; deleted: boolean }> }
+  assert.equal(chatBody.messages[0].content, 'Please keep the public chat respectful.')
+  assert.equal(chatBody.messages[0].deleted, false)
+
+  const removeMessage = await fetch(`${baseUrl}/api/admin/chat/messages/${sentBody.message.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Abusive language reported' }),
+  })
+  assert.equal(removeMessage.status, 200)
+
+  const moderatedChat = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { Cookie: memberCookie },
+  })
+  const moderatedBody = await moderatedChat.json() as { messages: Array<{ content: string; deleted: boolean }> }
+  assert.equal(moderatedBody.messages[0].content, '')
+  assert.equal(moderatedBody.messages[0].deleted, true)
+
+  const protectPrimary = await fetch(`${baseUrl}/api/admin/users/${primaryId}`, {
+    method: 'DELETE',
+    headers: { Cookie: playerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'This must not delete the owner' }),
+  })
+  assert.equal(protectPrimary.status, 403)
+
+  const removeAccount = await fetch(`${baseUrl}/api/admin/users/${memberId}`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Repeated abusive behavior' }),
+  })
+  assert.equal(removeAccount.status, 200)
+
+  const revokedSession = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: memberCookie },
+  })
+  const revokedBody = await revokedSession.json() as { user: null }
+  assert.equal(revokedBody.user, null)
+
+  const removedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'member@example.test',
+      password: 'a-strong-member-password',
+    }),
+  })
+  assert.equal(removedLogin.status, 401)
+
+  const restoreAccount = await fetch(`${baseUrl}/api/admin/users/${memberId}/restore`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(restoreAccount.status, 200)
+  const restoredLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'member@example.test',
+      password: 'a-strong-member-password',
+    }),
+  })
+  assert.equal(restoredLogin.status, 201)
+  const restoredCookie = restoredLogin.headers.get('set-cookie')!.split(';', 1)[0]
+  const removeRestoredAccount = await fetch(`${baseUrl}/api/admin/users/${memberId}`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Second moderation review' }),
+  })
+  assert.equal(removeRestoredAccount.status, 200)
+  const restoredSessionRevoked = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: restoredCookie },
+  })
+  assert.equal((await restoredSessionRevoked.json() as { user: null }).user, null)
+
+  const permanentUserResponse = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'permanent@example.test',
+      displayName: 'Permanent Deletion Test',
+      phoneNumber: '+20105550108',
+      password: 'a-strong-permanent-password',
+    }),
+  })
+  assert.equal(permanentUserResponse.status, 201)
+  const permanentUserBody = await permanentUserResponse.json() as { user: { id: string } }
+  const permanentUserId = permanentUserBody.user.id
+  const permanentUserCookie = permanentUserResponse.headers.get('set-cookie')!.split(';', 1)[0]
+  const permanentUserNote = await fetch(`${baseUrl}/api/admin/users/${permanentUserId}/notes`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note: 'Private note to erase with the account.' }),
+  })
+  assert.equal(permanentUserNote.status, 201)
+  const permanentUserChat = await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { Cookie: permanentUserCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Private message to erase with the account.' }),
+  })
+  assert.equal(permanentUserChat.status, 201)
+  const permanentUserChatBody = await permanentUserChat.json() as { message: { id: string } }
+  const permanentUserTutor = await fetch(`${baseUrl}/api/chatbot/message`, {
+    method: 'POST',
+    headers: { Cookie: permanentUserCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'A private tutor question to erase.' }] }),
+  })
+  assert.equal(permanentUserTutor.status, 201)
+
+  const protectPrimaryPermanent = await fetch(`${baseUrl}/api/admin/users/${primaryId}/permanent`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Protect the primary founder' }),
+  })
+  assert.equal(protectPrimaryPermanent.status, 403)
+  const permanentDelete = await fetch(`${baseUrl}/api/admin/users/${permanentUserId}/permanent`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Requested permanent removal' }),
+  })
+  assert.equal(permanentDelete.status, 200)
+  const permanentUserSession = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: permanentUserCookie },
+  })
+  assert.equal((await permanentUserSession.json() as { user: null }).user, null)
+  const cannotRestorePermanentUser = await fetch(`${baseUrl}/api/admin/users/${permanentUserId}/restore`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(cannotRestorePermanentUser.status, 404)
+
+  const permanentlyDeletedChat = await fetch(`${baseUrl}/api/admin/chat/messages`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const permanentlyDeletedChatBody = await permanentlyDeletedChat.json() as {
+    messages: Array<{ id: string; content: string; deleted: boolean }>
+  }
+  const erasedMessage = permanentlyDeletedChatBody.messages.find((message) => message.id === permanentUserChatBody.message.id)
+  assert.equal(erasedMessage, undefined)
+
+  const remainingAiInteractions = await fetch(`${baseUrl}/api/admin/ai-interactions`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const remainingAiBody = await remainingAiInteractions.json() as {
+    interactions: Array<{ question: string }>
+  }
+  assert.equal(remainingAiBody.interactions.some((interaction) => interaction.question === 'A private tutor question to erase.'), false)
+
+  const auditResponse = await fetch(`${baseUrl}/api/admin/audit`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const auditBody = await auditResponse.json() as { entries: Array<{ action: string }> }
+  const auditActions = new Set(auditBody.entries.map((entry) => entry.action))
+  for (const action of [
+    'ACCOUNT_REMOVED',
+    'ACCOUNT_RESTORED',
+    'ACCOUNT_PERMANENTLY_DELETED',
+    'ACCOUNT_NOTE_ADDED',
+    'ACCOUNT_TARGET_UPDATED',
+    'CHAT_MESSAGE_REMOVED',
+    'EXAM_CREATED',
+    'EXAM_STATUS_UPDATED',
+    'FOUNDER_GRANTED',
+    'MATERIAL_CREATED',
+    'MATERIAL_FILE_UPLOADED',
+    'MATERIAL_PUBLISHED',
+    'QUESTION_CREATED',
+  ]) assert.ok(auditActions.has(action), `Missing audit action ${action}`)
+
+  const adminList = await fetch(`${baseUrl}/api/admin/users`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const adminBody = await adminList.json() as {
+    users: Array<{
+      id: string
+      status: string
+      isOnline: boolean
+      role: string
+      email: string
+      isPrimaryFounder: boolean
+      targetPoints: number
+      notes: Array<{ note: string }>
+    }>
+  }
+  const removedUser = adminBody.users.find((account) => account.id === memberId)
+  assert.equal(removedUser?.status, 'DELETED')
+  assert.equal(removedUser?.role, 'PLAYER')
+  assert.equal(removedUser?.isPrimaryFounder, false)
+  assert.equal(removedUser?.targetPoints, 250)
+  assert.equal(removedUser?.isOnline, false)
+  assert.equal(removedUser?.notes[0].note, 'Follow up on the study plan.')
+  const permanentlyDeletedUser = adminBody.users.find((account) => account.id === permanentUserId)
+  assert.equal(permanentlyDeletedUser, undefined)
+  const primaryAccount = adminBody.users.find((account) => account.id === primaryId)
+  assert.equal(primaryAccount?.isPrimaryFounder, true)
+  assert.equal(primaryAccount?.isOnline, true)
+  assert.equal(adminBody.users.find((account) => account.id === playerId)?.role, 'FOUNDER')
+
+  for (let index = 0; index < 30; index += 1) {
+    const response = await fetch(`${baseUrl}/api/chat/messages`, {
+      method: 'POST',
+      headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: `Rate-limit test ${index}` }),
+    })
+    assert.equal(response.status, 201)
+  }
+  const rateLimited = await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'This is the thirty-first message.' }),
+  })
+  assert.equal(rateLimited.status, 429)
+})
