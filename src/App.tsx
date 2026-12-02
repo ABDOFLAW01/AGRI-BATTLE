@@ -421,8 +421,12 @@ function App() {
   })
   const [modal, setModal] = useState<ModalKind>(() => initialAuthUrl.has('password_reset')
     ? 'reset-password'
-    : null)
-  const [accountMode, setAccountMode] = useState<AccountMode>('login')
+    : window.location.pathname === '/register' || window.location.pathname === '/login'
+      ? 'account'
+      : null)
+  const [accountMode, setAccountMode] = useState<AccountMode>(() =>
+    window.location.pathname === '/register' ? 'register' : 'login',
+  )
   const [apiState, setApiState] = useState<ApiState>('checking')
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
@@ -480,6 +484,11 @@ function App() {
     setPath(nextPath)
     document.querySelector('.main-nav')?.classList.remove('nav-open')
     window.scrollTo(0, 0)
+  }
+
+  const closeModal = () => {
+    setModal(null)
+    if (path === '/register' || path === '/login') navigate('/')
   }
 
   const shellStyle: CSSProperties & { '--user-accent': string; '--ui-zoom': string } = {
@@ -875,6 +884,7 @@ function App() {
       setUser(body.user)
       setGuestActive(false)
       setModal(null)
+      if (path === '/register' || path === '/login') navigate('/')
     } catch (error) {
       setAccountError(error instanceof Error ? error.message : t.accountError)
     } finally {
@@ -1016,9 +1026,12 @@ function App() {
             <>
               {guestActive && <span className="guest-indicator">{t.guestBadge}</span>}
               <button className="button button-quiet login-button" onClick={() => openAccount('login')}>{t.login}</button>
-              <button className="button button-primary header-join" onClick={() => openAccount('register')}>
+              <a className="button button-primary header-join" href="/register" onClick={(event) => {
+                event.preventDefault()
+                openAccount('register')
+              }}>
                 {t.register} <span aria-hidden="true">↗</span>
-              </button>
+              </a>
             </>
           )}
           <button
@@ -1428,17 +1441,17 @@ function App() {
 
       {modal && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setModal(null)
+          if (event.target === event.currentTarget) closeModal()
         }}>
           <section className="preview-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-            <button className="modal-close" aria-label={t.close} onClick={() => setModal(null)}>×</button>
+            <button className="modal-close" aria-label={t.close} onClick={closeModal}>×</button>
             {modal === 'guest' ? (
               <>
                 <div className="modal-emblem">✓</div>
                 <span className="section-kicker">{t.guestMode}</span>
                 <h2 id="modal-title">{t.guestTitle}</h2>
                 <p>{t.guestDescription}</p>
-                <button className="button button-primary modal-done" onClick={() => setModal(null)}>{t.continueBrowse}</button>
+                <button className="button button-primary modal-done" onClick={closeModal}>{t.continueBrowse}</button>
               </>
             ) : modal === 'forgot-password' ? (
               <>
