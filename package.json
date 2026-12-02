@@ -7,10 +7,11 @@
     "dev": "concurrently -k -n WEB,API -c cyan,magenta \"vite\" \"tsx watch --tsconfig tsconfig.server.json server/src/main.ts\"",
     "dev:web": "vite",
     "dev:api": "tsx watch --tsconfig tsconfig.server.json server/src/main.ts",
+    "start:api": "tsx --tsconfig tsconfig.server.json server/src/main.ts",
     "founder:setup": "tsx --tsconfig tsconfig.server.json server/src/scripts/create-founder.ts",
-    "build": "tsc -b && tsc --noEmit --project tsconfig.server.json && vite build",
+    "build": "tsc -b && tsc --noEmit --project tsconfig.server.json && tsc --noEmit --project tsconfig.api.json && vite build",
     "lint": "oxlint",
-    "test:api": "tsx --tsconfig tsconfig.server.json --test server/test/auth.service.test.ts server/test/auth.http.test.ts server/test/arena.http.test.ts server/test/admin-chat.http.test.ts",
+    "test:api": "tsx --tsconfig tsconfig.server.json --test server/test/auth.service.test.ts server/test/auth.http.test.ts server/test/arena.http.test.ts server/test/admin-chat.http.test.ts server/test/vercel-proxy.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
