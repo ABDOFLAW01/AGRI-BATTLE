@@ -61,6 +61,7 @@ async function main() {
   process.env.FOUNDER_SETUP_SECRET = randomBytes(32).toString('base64url')
   const database = new DatabaseService()
   try {
+    await database.onModuleInit()
     const auth = new AuthService(database)
     const result = await auth.bootstrapFounder(
       { email, password },
@@ -69,7 +70,7 @@ async function main() {
     auth.logout(result.token)
     console.log(`تم إنشاء حساب المؤسس ${result.user.displayName} بنجاح.`)
   } finally {
-    database.onModuleDestroy()
+    await database.onModuleDestroy()
   }
 }
 
