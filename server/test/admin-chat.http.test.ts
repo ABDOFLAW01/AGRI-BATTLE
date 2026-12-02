@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net'
 
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'agri-battle-admin-chat-'))
 process.env.AGRI_BATTLE_DB = join(temporaryDirectory, 'admin-chat.sqlite')
+delete process.env.DATABASE_URL
 process.env.FOUNDER_SETUP_SECRET = 'test-only-admin-chat-secret'
 delete process.env.CHATBOT_API_KEY
 delete process.env.CHATBOT_API_URL

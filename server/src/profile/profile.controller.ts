@@ -49,10 +49,13 @@ const avatarExtensions = new Map([
 ])
 
 function isUniqueViolation(error: unknown) {
-  return error instanceof Error && error.message.includes('UNIQUE constraint failed')
+  return error instanceof Error
+    && (('code' in error && error.code === '23505')
+      || error.message.includes('UNIQUE constraint failed'))
 }
 
 function avatarDirectory() {
+  if (process.env.VERCEL) return resolve('/tmp', 'agri-battle', 'avatars')
   const databasePath = resolve(process.env.AGRI_BATTLE_DB ?? '.data/agri-battle.sqlite')
   return resolve(dirname(databasePath), 'avatars')
 }
@@ -79,15 +82,15 @@ export class ProfileController {
   ) {}
 
   @Get('me')
-  getProfile(@Headers('cookie') cookieHeader?: string) {
-    const user = this.requireUser(cookieHeader)
-    const profile = this.database.db.prepare(`
+  async getProfile(@Headers('cookie') cookieHeader?: string) {
+    const user = await this.requireUser(cookieHeader)
+    const profile = await this.database.db.prepare(`
       SELECT id, email, display_name, phone_number, bio, avatar_key,
         avatar_file_name, role, created_at
       FROM users WHERE id = ?
     `).get(user.id) as ProfileRow | undefined
     if (!profile) throw new NotFoundException('الحساب غير موجود.')
-    const primaryFounder = this.database.db.prepare(
+    const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
 
@@ -110,7 +113,7 @@ export class ProfileController {
   }
 
   @Patch('me')
-  updateProfile(
+  async updateProfile(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
       expectedType: UpdateProfileDto,
@@ -119,9 +122,9 @@ export class ProfileController {
       transform: true,
     })) body: UpdateProfileDto,
   ) {
-    const user = this.requireUser(cookieHeader)
+    const user = await this.requireUser(cookieHeader)
     const displayName = body.displayName.trim().normalize('NFKC')
-    const primaryFounder = this.database.db.prepare(
+    const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     const isPrimaryFounder = primaryFounder?.value === user.id
@@ -132,7 +135,7 @@ export class ProfileController {
       throw new ConflictException('اسم المؤسس محجوز.')
     }
 
-    const currentProfile = this.database.db.prepare(
+    const currentProfile = await this.database.db.prepare(
       'SELECT phone_number FROM users WHERE id = ?',
     ).get(user.id) as { phone_number: string | null } | undefined
     const phoneNumber = body.phoneNumber === undefined
@@ -143,7 +146,7 @@ export class ProfileController {
     }
 
     try {
-      this.database.db.prepare(`
+      await this.database.db.prepare(`
         UPDATE users SET display_name = ?, phone_number = ?, bio = ?, avatar_key = ?
         WHERE id = ?
       `).run(displayName, phoneNumber, body.bio.trim(), body.avatarKey, user.id)
@@ -158,7 +161,7 @@ export class ProfileController {
   }
 
   @Patch('me/password')
-  changePassword(
+  async changePassword(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
       expectedType: ChangePasswordDto,
@@ -167,7 +170,7 @@ export class ProfileController {
       transform: true,
     })) body: ChangePasswordDto,
   ) {
-    const user = this.requireUser(cookieHeader)
+    const user = await this.requireUser(cookieHeader)
     return this.authService.changePassword(
       user.id,
       getSessionToken(cookieHeader),
@@ -187,36 +190,31 @@ export class ProfileController {
     })) body: DeleteAccountDto,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const user = this.requireUser(cookieHeader)
+    const user = await this.requireUser(cookieHeader)
     await this.authService.verifyCurrentPassword(user.id, body.currentPassword)
 
     let avatarFileName: string | null = null
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      const primaryFounder = this.database.db.prepare(
+    await this.database.db.transaction(async () => {
+      const primaryFounder = await this.database.db.prepare(
         "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
       ).get() as { value: string } | undefined
       if (primaryFounder?.value === user.id) {
         throw new ConflictException('لا يمكن حذف حساب المؤسس الأساسي.')
       }
 
-      const account = this.database.db.prepare(`
+      const account = await this.database.db.prepare(`
         SELECT avatar_file_name FROM users
         WHERE id = ? AND account_status = 'ACTIVE'
       `).get(user.id) as { avatar_file_name: string | null } | undefined
       if (!account) throw new NotFoundException('الحساب غير موجود أو سبق حذفه.')
       avatarFileName = account.avatar_file_name
 
-      this.database.db.prepare('DELETE FROM admin_audit WHERE actor_id = ?').run(user.id)
-      this.database.db.prepare('UPDATE admin_audit SET target_id = NULL WHERE target_id = ?')
+      await this.database.db.prepare('DELETE FROM admin_audit WHERE actor_id = ?').run(user.id)
+      await this.database.db.prepare('UPDATE admin_audit SET target_id = NULL WHERE target_id = ?')
         .run(user.id)
-      const removed = eraseAccountData(this.database.db, user.id, primaryFounder?.value ?? null)
+      const removed = await eraseAccountData(this.database.db, user.id, primaryFounder?.value ?? null)
       if (removed.changes !== 1) throw new ConflictException('تعذّر حذف الحساب. حدّث الصفحة وحاول مجددًا.')
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+    })
 
     this.removeAvatarFile(avatarFileName)
     clearSessionCookie(response)
@@ -240,28 +238,29 @@ export class ProfileController {
         callback(null, `${randomUUID()}${extension ?? '.bin'}`)
       },
     }),
-    limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+    limits: { fileSize: process.env.VERCEL ? 4 * 1024 * 1024 : 5 * 1024 * 1024, files: 1 },
     fileFilter: (_request, file, callback) => {
       callback(avatarExtensions.has(file.mimetype) ? null : new BadRequestException('ارفع صورة JPG أو PNG أو WebP.'), avatarExtensions.has(file.mimetype))
     },
   }))
-  uploadAvatar(
+  async uploadAvatar(
     @Headers('cookie') cookieHeader: string | undefined,
     @UploadedFile() file: { filename: string; mimetype: string; path: string } | undefined,
   ) {
     let saved = false
     try {
-      const user = this.requireUser(cookieHeader)
+      const user = await this.requireUser(cookieHeader)
       if (!file) throw new BadRequestException('اختر صورة قبل الرفع.')
       if (getImageMime(file.path) !== file.mimetype) {
         throw new BadRequestException('محتوى الملف لا يطابق صيغة الصورة المسموح بها.')
       }
-      const previous = this.database.db.prepare(
+      const previous = await this.database.db.prepare(
         'SELECT avatar_file_name FROM users WHERE id = ?',
       ).get(user.id) as { avatar_file_name: string | null } | undefined
-      this.database.db.prepare('UPDATE users SET avatar_file_name = ? WHERE id = ?')
-        .run(file.filename, user.id)
+      await this.database.db.prepare('UPDATE users SET avatar_file_name = ?, avatar_data = ? WHERE id = ?')
+        .run(file.filename, readFileSync(file.path), user.id)
       saved = true
+      unlinkSync(file.path)
       this.removeAvatarFile(previous?.avatar_file_name ?? null)
       return this.getProfile(cookieHeader)
     } catch (error) {
@@ -271,41 +270,47 @@ export class ProfileController {
   }
 
   @Delete('me/avatar')
-  removeAvatar(@Headers('cookie') cookieHeader?: string) {
-    const user = this.requireUser(cookieHeader)
-    const previous = this.database.db.prepare(
+  async removeAvatar(@Headers('cookie') cookieHeader?: string) {
+    const user = await this.requireUser(cookieHeader)
+    const previous = await this.database.db.prepare(
       'SELECT avatar_file_name FROM users WHERE id = ?',
     ).get(user.id) as { avatar_file_name: string | null } | undefined
-    this.database.db.prepare('UPDATE users SET avatar_file_name = NULL WHERE id = ?')
+    await this.database.db.prepare('UPDATE users SET avatar_file_name = NULL, avatar_data = NULL WHERE id = ?')
       .run(user.id)
     this.removeAvatarFile(previous?.avatar_file_name ?? null)
     return this.getProfile(cookieHeader)
   }
 
   @Get('avatar')
-  getAvatar(@Headers('cookie') cookieHeader?: string) {
-    const user = this.requireUser(cookieHeader)
-    const row = this.database.db.prepare(
-      'SELECT avatar_file_name FROM users WHERE id = ?',
-    ).get(user.id) as { avatar_file_name: string | null } | undefined
+  async getAvatar(@Headers('cookie') cookieHeader?: string) {
+    const user = await this.requireUser(cookieHeader)
+    const row = await this.database.db.prepare(
+      'SELECT avatar_file_name, avatar_data FROM users WHERE id = ?',
+    ).get(user.id) as { avatar_file_name: string | null; avatar_data: Uint8Array | null } | undefined
     const fileName = row?.avatar_file_name
     if (!fileName || basename(fileName) !== fileName) {
       throw new NotFoundException('الصورة الشخصية غير موجودة.')
     }
-    const filePath = resolve(this.database.avatarsDirectory, fileName)
-    if (dirname(filePath) !== this.database.avatarsDirectory || !existsSync(filePath)) {
-      throw new NotFoundException('الصورة الشخصية غير موجودة.')
-    }
     const mimeType = [...avatarExtensions.entries()].find(([, extension]) => fileName.endsWith(extension))?.[0]
     if (!mimeType) throw new NotFoundException('صيغة الصورة غير مدعومة.')
-    return new StreamableFile(readFileSync(filePath), {
+    let data: Buffer
+    if (row.avatar_data) {
+      data = Buffer.from(row.avatar_data as Uint8Array)
+    } else {
+      const filePath = resolve(this.database.avatarsDirectory, fileName)
+      if (dirname(filePath) !== this.database.avatarsDirectory || !existsSync(filePath)) {
+        throw new NotFoundException('الصورة الشخصية غير موجودة.')
+      }
+      data = readFileSync(filePath)
+    }
+    return new StreamableFile(data, {
       type: mimeType,
       disposition: 'inline',
     })
   }
 
-  private requireUser(cookieHeader: string | undefined) {
-    const user = this.authService.getUserForSession(getSessionToken(cookieHeader))
+  private async requireUser(cookieHeader: string | undefined) {
+    const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
     if (!user) throw new UnauthorizedException('سجّل الدخول للوصول إلى ملفك الشخصي.')
     return user
   }

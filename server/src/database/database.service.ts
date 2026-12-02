@@ -1,15 +1,40 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common'
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Pool } from 'pg'
+import { DatabaseAdapter, PostgresDatabaseAdapter, SqliteDatabaseAdapter } from './database-adapter'
+import { POSTGRES_SCHEMA } from './postgres-schema'
 
 @Injectable()
-export class DatabaseService implements OnModuleDestroy {
-  readonly db: DatabaseSync
+export class DatabaseService implements OnModuleInit, OnModuleDestroy {
+  readonly db: DatabaseAdapter
   readonly materialsDirectory: string
   readonly avatarsDirectory: string
+  private readonly sqliteDb: DatabaseSync | null
+  private readonly postgresPool: Pool | null
 
   constructor() {
+    const databaseUrl = process.env.DATABASE_URL?.trim()
+    if (databaseUrl) {
+      const dataDirectory = process.env.VERCEL
+        ? resolve('/tmp', 'agri-battle')
+        : resolve('.data')
+      mkdirSync(dataDirectory, { recursive: true })
+      this.materialsDirectory = resolve(dataDirectory, 'materials')
+      mkdirSync(this.materialsDirectory, { recursive: true })
+      this.avatarsDirectory = resolve(dataDirectory, 'avatars')
+      mkdirSync(this.avatarsDirectory, { recursive: true })
+      this.postgresPool = new Pool({
+        connectionString: databaseUrl,
+        max: 2,
+        ssl: { rejectUnauthorized: true },
+      })
+      this.sqliteDb = null
+      this.db = new PostgresDatabaseAdapter(this.postgresPool)
+      return
+    }
+
     const databasePath = resolve(
       process.env.AGRI_BATTLE_DB ?? '.data/agri-battle.sqlite',
     )
@@ -18,8 +43,11 @@ export class DatabaseService implements OnModuleDestroy {
     mkdirSync(this.materialsDirectory, { recursive: true })
     this.avatarsDirectory = resolve(dirname(databasePath), 'avatars')
     mkdirSync(this.avatarsDirectory, { recursive: true })
-    this.db = new DatabaseSync(databasePath)
-    this.db.exec(`
+    const sqliteDb = new DatabaseSync(databasePath)
+    this.sqliteDb = sqliteDb
+    this.postgresPool = null
+    this.db = new SqliteDatabaseAdapter(sqliteDb)
+    sqliteDb.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 5000;
@@ -33,6 +61,7 @@ export class DatabaseService implements OnModuleDestroy {
         bio TEXT NOT NULL DEFAULT '',
         avatar_key TEXT NOT NULL DEFAULT 'leaf',
         avatar_file_name TEXT,
+        avatar_data BLOB,
         role TEXT NOT NULL DEFAULT 'PLAYER'
           CHECK (role IN ('PLAYER', 'FOUNDER')),
         points INTEGER NOT NULL DEFAULT 0,
@@ -214,6 +243,7 @@ export class DatabaseService implements OnModuleDestroy {
         file_name TEXT,
         file_mime TEXT,
         file_size INTEGER,
+        file_data BLOB,
         is_published INTEGER NOT NULL DEFAULT 0 CHECK (is_published IN (0, 1)),
         created_by TEXT NOT NULL REFERENCES users(id),
         created_at TEXT NOT NULL,
@@ -224,58 +254,66 @@ export class DatabaseService implements OnModuleDestroy {
         ON learning_materials(is_published, updated_at DESC);
     `)
 
-    const userColumns = this.db.prepare('PRAGMA table_info(users)')
+    const userColumns = sqliteDb.prepare('PRAGMA table_info(users)')
       .all() as Array<{ name: string }>
     if (!userColumns.some((column) => column.name === 'bio')) {
-      this.db.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
     }
     if (!userColumns.some((column) => column.name === 'phone_number')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN phone_number TEXT')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN phone_number TEXT')
     }
     if (!userColumns.some((column) => column.name === 'avatar_key')) {
-      this.db.exec("ALTER TABLE users ADD COLUMN avatar_key TEXT NOT NULL DEFAULT 'leaf'")
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN avatar_key TEXT NOT NULL DEFAULT 'leaf'")
     }
     if (!userColumns.some((column) => column.name === 'avatar_file_name')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN avatar_file_name TEXT')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN avatar_file_name TEXT')
     }
-    this.db.exec(`
+    if (!userColumns.some((column) => column.name === 'avatar_data')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN avatar_data BLOB')
+    }
+    sqliteDb.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS users_phone_number_idx
       ON users(phone_number) WHERE phone_number IS NOT NULL
     `)
     if (!userColumns.some((column) => column.name === 'points')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN points INTEGER NOT NULL DEFAULT 0')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN points INTEGER NOT NULL DEFAULT 0')
     }
     if (!userColumns.some((column) => column.name === 'target_points')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN target_points INTEGER NOT NULL DEFAULT 0')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN target_points INTEGER NOT NULL DEFAULT 0')
     }
     if (!userColumns.some((column) => column.name === 'wins')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN wins INTEGER NOT NULL DEFAULT 0')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN wins INTEGER NOT NULL DEFAULT 0')
     }
     if (!userColumns.some((column) => column.name === 'losses')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN losses INTEGER NOT NULL DEFAULT 0')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN losses INTEGER NOT NULL DEFAULT 0')
     }
     if (!userColumns.some((column) => column.name === 'account_status')) {
-      this.db.exec("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE'")
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE'")
     }
     if (!userColumns.some((column) => column.name === 'deleted_at')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT')
     }
     if (!userColumns.some((column) => column.name === 'deletion_reason')) {
-      this.db.exec('ALTER TABLE users ADD COLUMN deletion_reason TEXT')
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN deletion_reason TEXT')
     }
 
-    const questionColumns = this.db.prepare('PRAGMA table_info(questions)')
+    const questionColumns = sqliteDb.prepare('PRAGMA table_info(questions)')
       .all() as Array<{ name: string }>
     if (!questionColumns.some((column) => column.name === 'exam_id')) {
-      this.db.exec('ALTER TABLE questions ADD COLUMN exam_id TEXT REFERENCES exams(id) ON DELETE SET NULL')
+      sqliteDb.exec('ALTER TABLE questions ADD COLUMN exam_id TEXT REFERENCES exams(id) ON DELETE SET NULL')
     }
 
-    const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)')
+    const sessionColumns = sqliteDb.prepare('PRAGMA table_info(sessions)')
       .all() as Array<{ name: string }>
     if (!sessionColumns.some((column) => column.name === 'last_seen_at')) {
-      this.db.exec("ALTER TABLE sessions ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT ''")
+      sqliteDb.exec("ALTER TABLE sessions ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT ''")
     }
-    this.db.exec(`
+    const materialColumns = sqliteDb.prepare('PRAGMA table_info(learning_materials)')
+      .all() as Array<{ name: string }>
+    if (!materialColumns.some((column) => column.name === 'file_data')) {
+      sqliteDb.exec('ALTER TABLE learning_materials ADD COLUMN file_data BLOB')
+    }
+    sqliteDb.exec(`
       CREATE INDEX IF NOT EXISTS sessions_presence_idx
       ON sessions(user_id, expires_at, last_seen_at)
     `)
@@ -283,97 +321,101 @@ export class DatabaseService implements OnModuleDestroy {
   }
 
   private purgeLegacyPermanentlyDeletedUsers() {
-    const legacyUser = this.db.prepare(`
+    const legacyUser = this.sqliteDb!.prepare(`
       SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid' LIMIT 1
     `).get()
     if (!legacyUser) return
 
-    const founder = this.db.prepare(
+    const founder = this.sqliteDb!.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
 
-    this.db.exec('BEGIN IMMEDIATE')
+    this.sqliteDb!.exec('BEGIN IMMEDIATE')
     try {
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM duel_matches
         WHERE player_one_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
           OR player_two_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         UPDATE duel_matches SET winner_id = NULL
         WHERE winner_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM duel_answers
         WHERE player_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM duel_queue
         WHERE player_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM quiz_runs
         WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM admin_user_notes
         WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
           OR author_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM chat_messages
         WHERE sender_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         UPDATE chat_messages SET deleted_by = NULL
         WHERE deleted_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM admin_audit
         WHERE actor_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         UPDATE admin_audit SET target_id = NULL
         WHERE target_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM ai_interactions
         WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM google_registration_tokens
         WHERE email IN (SELECT email FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
       if (founder) {
-        this.db.prepare(`
+        this.sqliteDb!.prepare(`
           UPDATE exams SET created_by = ?
           WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
         `).run(founder.value)
-        this.db.prepare(`
+        this.sqliteDb!.prepare(`
           UPDATE learning_materials SET created_by = ?
           WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
         `).run(founder.value)
       } else {
-        this.db.prepare(`
+        this.sqliteDb!.prepare(`
           DELETE FROM learning_materials
           WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
         `).run()
-        this.db.prepare(`
+        this.sqliteDb!.prepare(`
           DELETE FROM exams
           WHERE created_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
         `).run()
       }
-      this.db.prepare(`
+      this.sqliteDb!.prepare(`
         DELETE FROM users WHERE email LIKE 'deleted-%@deleted.invalid'
       `).run()
-      this.db.exec('COMMIT')
+      this.sqliteDb!.exec('COMMIT')
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.sqliteDb!.exec('ROLLBACK')
       throw error
     }
   }
 
-  onModuleDestroy() {
-    this.db.close()
+  async onModuleInit() {
+    if (this.postgresPool) await this.postgresPool.query(POSTGRES_SCHEMA)
+  }
+
+  async onModuleDestroy() {
+    await this.db.close()
   }
 }

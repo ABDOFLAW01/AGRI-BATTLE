@@ -118,12 +118,12 @@ export class AuthController {
     if (!this.emailService.isPasswordResetConfigured()) {
       throw new ServiceUnavailableException('استعادة كلمة المرور غير متاحة حتى يتم إعداد البريد الإلكتروني على الخادم.')
     }
-    const reset = this.authService.createPasswordResetToken(body.email, clientIp)
+    const reset = await this.authService.createPasswordResetToken(body.email, clientIp)
     if (reset) {
       try {
         await this.emailService.sendPasswordReset(reset.email, reset.token)
       } catch (error) {
-        this.authService.discardPasswordResetToken(reset.token)
+        await this.authService.discardPasswordResetToken(reset.token)
         throw error
       }
     }
@@ -252,7 +252,7 @@ export class AuthController {
     }
 
     const verifiedEmail = googleProfile.email
-    const result = this.authService.loginWithGoogle(
+    const result = await this.authService.loginWithGoogle(
       verifiedEmail,
       googleProfile.name ?? verifiedEmail.split('@')[0] ?? 'Google member',
       clientIp,
@@ -283,19 +283,19 @@ export class AuthController {
   }
 
   @Post('logout')
-  logout(
+  async logout(
     @Headers('cookie') cookieHeader: string | undefined,
     @Res({ passthrough: true }) response: Response,
   ) {
-    this.authService.logout(getSessionToken(cookieHeader))
+    await this.authService.logout(getSessionToken(cookieHeader))
     clearSessionCookie(response)
     return { success: true }
   }
 
   @Get('me')
-  getCurrentUser(@Headers('cookie') cookieHeader: string | undefined) {
+  async getCurrentUser(@Headers('cookie') cookieHeader: string | undefined) {
     return {
-      user: this.authService.getUserForSession(getSessionToken(cookieHeader)),
+      user: await this.authService.getUserForSession(getSessionToken(cookieHeader)),
     }
   }
 

@@ -20,15 +20,15 @@ export class MaterialsController {
   ) {}
 
   @Get()
-  listPublished() {
-    const materials = this.database.db.prepare(`
+  async listPublished() {
+    const materials = (await this.database.db.prepare(`
       SELECT id, title, subject, content_type, description, external_url,
         file_name, file_mime, file_size, created_at, updated_at
       FROM learning_materials
       WHERE is_published = 1
       ORDER BY updated_at DESC
       LIMIT 500
-    `).all().map((row) => ({
+    `).all()).map((row) => ({
       id: String(row.id),
       title: String(row.title),
       subject: String(row.subject),
@@ -45,13 +45,24 @@ export class MaterialsController {
   }
 
   @Get(':id/file')
-  getPublishedFile(@Param('id') materialId: string) {
-    const material = this.database.db.prepare(`
-      SELECT file_name, file_mime FROM learning_materials
+  async getPublishedFile(@Param('id') materialId: string) {
+    const material = await this.database.db.prepare(`
+      SELECT file_name, file_mime, file_data FROM learning_materials
       WHERE id = ? AND is_published = 1
-    `).get(materialId) as { file_name: string | null; file_mime: string | null } | undefined
+    `).get(materialId) as {
+      file_name: string | null
+      file_mime: string | null
+      file_data: Uint8Array | null
+    } | undefined
     if (!material?.file_name || !material.file_mime || !allowedTypes.has(material.file_mime)) {
       throw new NotFoundException('الملف غير موجود أو غير منشور.')
+    }
+
+    if (material.file_data) {
+      return new StreamableFile(Buffer.from(material.file_data as Uint8Array), {
+        type: material.file_mime,
+        disposition: 'inline',
+      })
     }
 
     const filePath = resolve(this.database.materialsDirectory, material.file_name)

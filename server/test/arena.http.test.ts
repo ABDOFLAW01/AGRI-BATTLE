@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net'
 
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'agri-battle-arena-'))
 process.env.AGRI_BATTLE_DB = join(temporaryDirectory, 'arena.sqlite')
+delete process.env.DATABASE_URL
 process.env.FOUNDER_SETUP_SECRET = 'test-only-arena-secret'
 
 const [{ NestFactory }, { ValidationPipe }, { AppModule }] = await Promise.all([

@@ -18,7 +18,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { FileInterceptor } from '@nestjs/platform-express'
 import { diskStorage } from 'multer'
 import { basename, dirname, resolve } from 'node:path'
@@ -48,6 +48,7 @@ const uploadExtensions = new Map<string, string>([
 const ONLINE_WINDOW_MS = 2 * 60 * 1000
 
 function materialsDirectory() {
+  if (process.env.VERCEL) return resolve('/tmp', 'agri-battle', 'materials')
   const databasePath = resolve(process.env.AGRI_BATTLE_DB ?? '.data/agri-battle.sqlite')
   return resolve(dirname(databasePath), 'materials')
 }
@@ -62,14 +63,14 @@ export class AdminController {
   ) {}
 
   @Get('users')
-  listUsers(@Headers('cookie') cookieHeader?: string) {
-    this.requireFounder(cookieHeader)
+  async listUsers(@Headers('cookie') cookieHeader?: string) {
+    await this.requireFounder(cookieHeader)
     const now = new Date().toISOString()
     const activeSince = new Date(Date.now() - ONLINE_WINDOW_MS).toISOString()
-    const primaryFounder = this.database.db.prepare(
+    const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
-    const users = this.database.db.prepare(`
+    const users = await this.database.db.prepare(`
       SELECT id, email, display_name, role, points, target_points, wins, losses,
         account_status, created_at, deleted_at, deletion_reason,
         EXISTS (
@@ -79,7 +80,7 @@ export class AdminController {
       FROM users
       ORDER BY CASE WHEN role = 'FOUNDER' THEN 0 ELSE 1 END, created_at DESC
     `).all(now, activeSince)
-    const notes = this.database.db.prepare(`
+    const notes = await this.database.db.prepare(`
       SELECT n.id, n.user_id, n.note, n.created_at, author.display_name AS author_name
       FROM admin_user_notes n
       JOIN users author ON author.id = n.author_id
@@ -118,7 +119,7 @@ export class AdminController {
   }
 
   @Patch('users/:id')
-  updateAccountTarget(
+  async updateAccountTarget(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
     @Body(new ValidationPipe({
@@ -128,13 +129,13 @@ export class AdminController {
       transform: true,
     })) body: UpdateAdminUserDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const updated = this.database.db.prepare(`
+    const actor = await this.requireFounder(cookieHeader)
+    const updated = await this.database.db.prepare(`
       UPDATE users SET target_points = ?
       WHERE id = ? AND account_status = 'ACTIVE'
     `).run(body.targetPoints, targetId)
     if (updated.changes === 0) throw new NotFoundException('الحساب النشط غير موجود.')
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
       VALUES (?, ?, ?, 'ACCOUNT_TARGET_UPDATED', ?, ?)
     `).run(
@@ -148,39 +149,34 @@ export class AdminController {
   }
 
   @Patch('users/:id/restore')
-  restoreAccount(
+  async restoreAccount(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const target = this.database.db.prepare(`
+    const actor = await this.requireFounder(cookieHeader)
+    const target = await this.database.db.prepare(`
       SELECT id, account_status FROM users WHERE id = ?
     `).get(targetId) as { id: string; account_status: string } | undefined
     if (!target || target.account_status !== 'DELETED') {
       throw new NotFoundException('الحساب المعطّل غير موجود.')
     }
     const restoredAt = new Date().toISOString()
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      const restored = this.database.db.prepare(`
+    await this.database.db.transaction(async () => {
+      const restored = await this.database.db.prepare(`
         UPDATE users SET account_status = 'ACTIVE', deleted_at = NULL, deletion_reason = NULL
         WHERE id = ? AND account_status = 'DELETED' AND email NOT LIKE '%@deleted.invalid'
       `).run(targetId)
       if (restored.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
-      this.database.db.prepare(`
+      await this.database.db.prepare(`
         INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
         VALUES (?, ?, ?, 'ACCOUNT_RESTORED', ?, ?)
       `).run(randomUUID(), actor.id, targetId, 'Account reactivated by founder', restoredAt)
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+    })
     return { success: true }
   }
 
   @Post('users/:id/notes')
-  addAccountNote(
+  async addAccountNote(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
     @Body(new ValidationPipe({
@@ -190,17 +186,17 @@ export class AdminController {
       transform: true,
     })) body: AddUserNoteDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const target = this.database.db.prepare('SELECT id FROM users WHERE id = ?').get(targetId)
+    const actor = await this.requireFounder(cookieHeader)
+    const target = await this.database.db.prepare('SELECT id FROM users WHERE id = ?').get(targetId)
     if (!target) throw new NotFoundException('الحساب غير موجود.')
     const id = randomUUID()
     const createdAt = new Date().toISOString()
     const note = body.note.trim()
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO admin_user_notes (id, user_id, author_id, note, created_at)
       VALUES (?, ?, ?, ?, ?)
     `).run(id, targetId, actor.id, note, createdAt)
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
       VALUES (?, ?, ?, 'ACCOUNT_NOTE_ADDED', ?, ?)
     `).run(randomUUID(), actor.id, targetId, note.slice(0, 500), createdAt)
@@ -208,16 +204,16 @@ export class AdminController {
   }
 
   @Get('chat/messages')
-  listChatMessages(@Headers('cookie') cookieHeader?: string) {
-    this.requireFounder(cookieHeader)
-    const messages = this.database.db.prepare(`
+  async listChatMessages(@Headers('cookie') cookieHeader?: string) {
+    await this.requireFounder(cookieHeader)
+    const messages = (await this.database.db.prepare(`
       SELECT m.id, m.sender_id, sender.display_name AS sender_name, sender.email,
         m.content, m.created_at, m.deleted_at, m.deletion_reason
       FROM chat_messages m
       JOIN users sender ON sender.id = m.sender_id
       ORDER BY m.created_at DESC
       LIMIT 100
-    `).all().map((row) => ({
+    `).all()).map((row) => ({
       id: String(row.id),
       senderId: String(row.sender_id),
       senderName: String(row.sender_name),
@@ -232,16 +228,16 @@ export class AdminController {
   }
 
   @Get('ai-interactions')
-  listAiInteractions(@Headers('cookie') cookieHeader?: string) {
-    this.requireFounder(cookieHeader)
-    const interactions = this.database.db.prepare(`
+  async listAiInteractions(@Headers('cookie') cookieHeader?: string) {
+    await this.requireFounder(cookieHeader)
+    const interactions = (await this.database.db.prepare(`
       SELECT i.id, i.question, i.response, i.mode, i.created_at,
         u.display_name AS user_name, u.email AS user_email
       FROM ai_interactions i
       LEFT JOIN users u ON u.id = i.user_id
       ORDER BY i.created_at DESC
       LIMIT 100
-    `).all().map((row) => ({
+    `).all()).map((row) => ({
       id: String(row.id),
       question: String(row.question),
       response: String(row.response),
@@ -254,16 +250,16 @@ export class AdminController {
   }
 
   @Get('exams')
-  listExams(@Headers('cookie') cookieHeader?: string) {
-    this.requireFounder(cookieHeader)
-    const exams = this.database.db.prepare(`
+  async listExams(@Headers('cookie') cookieHeader?: string) {
+    await this.requireFounder(cookieHeader)
+    const exams = (await this.database.db.prepare(`
       SELECT e.id, e.title, e.subject, e.description, e.time_limit_seconds,
         e.status, e.created_at, e.updated_at, COUNT(q.id) AS question_count
       FROM exams e
       LEFT JOIN questions q ON q.exam_id = e.id
       GROUP BY e.id
       ORDER BY e.created_at DESC
-    `).all().map((row) => ({
+    `).all()).map((row) => ({
       id: String(row.id),
       title: String(row.title),
       subject: String(row.subject),
@@ -278,7 +274,7 @@ export class AdminController {
   }
 
   @Post('exams')
-  createExam(
+  async createExam(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
       expectedType: CreateExamDto,
@@ -287,10 +283,10 @@ export class AdminController {
       transform: true,
     })) body: CreateExamDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
+    const actor = await this.requireFounder(cookieHeader)
     const id = randomUUID()
     const createdAt = new Date().toISOString()
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO exams (id, title, subject, description, time_limit_seconds, status, created_by, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?)
     `).run(
@@ -303,12 +299,12 @@ export class AdminController {
       createdAt,
       createdAt,
     )
-    this.recordAudit(actor.id, null, 'EXAM_CREATED', body.title.trim(), createdAt)
+    await this.recordAudit(actor.id, null, 'EXAM_CREATED', body.title.trim(), createdAt)
     return { exam: { id, title: body.title.trim(), subject: body.subject.trim(), status: 'DRAFT', questionCount: 0 } }
   }
 
   @Patch('exams/:id/status')
-  updateExamStatus(
+  async updateExamStatus(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') examId: string,
     @Body(new ValidationPipe({
@@ -318,9 +314,9 @@ export class AdminController {
       transform: true,
     })) body: UpdateExamStatusDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
+    const actor = await this.requireFounder(cookieHeader)
     if (body.status === 'PUBLISHED') {
-      const questionCount = this.database.db.prepare(
+      const questionCount = await this.database.db.prepare(
         'SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?',
       ).get(examId) as { count: number }
       if (Number(questionCount.count) === 0) {
@@ -328,40 +324,40 @@ export class AdminController {
       }
     }
     const updatedAt = new Date().toISOString()
-    const updated = this.database.db.prepare(`
+    const updated = await this.database.db.prepare(`
       UPDATE exams SET status = ?, updated_at = ? WHERE id = ?
     `).run(body.status, updatedAt, examId)
     if (updated.changes === 0) throw new NotFoundException('الامتحان غير موجود.')
-    this.recordAudit(actor.id, null, 'EXAM_STATUS_UPDATED', body.status, updatedAt)
+    await this.recordAudit(actor.id, null, 'EXAM_STATUS_UPDATED', body.status, updatedAt)
     return { success: true, status: body.status }
   }
 
   @Delete('exams/:id')
-  deleteExam(
+  async deleteExam(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') examId: string,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const exam = this.database.db.prepare('SELECT title FROM exams WHERE id = ?').get(examId) as { title: string } | undefined
+    const actor = await this.requireFounder(cookieHeader)
+    const exam = await this.database.db.prepare('SELECT title FROM exams WHERE id = ?').get(examId) as { title: string } | undefined
     if (!exam) throw new NotFoundException('الامتحان غير موجود.')
-    const linkedQuestions = this.database.db.prepare('SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?')
+    const linkedQuestions = await this.database.db.prepare('SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?')
       .get(examId) as { count: number }
     if (Number(linkedQuestions.count) > 0) {
       throw new ConflictException('انقل الأسئلة المرتبطة أو احذفها قبل حذف الامتحان.')
     }
-    this.database.db.prepare('DELETE FROM exams WHERE id = ?').run(examId)
-    this.recordAudit(actor.id, null, 'EXAM_DELETED', exam.title, new Date().toISOString())
+    await this.database.db.prepare('DELETE FROM exams WHERE id = ?').run(examId)
+    await this.recordAudit(actor.id, null, 'EXAM_DELETED', exam.title, new Date().toISOString())
     return { success: true }
   }
 
   @Get('materials')
-  listMaterials(@Headers('cookie') cookieHeader?: string) {
-    this.requireFounder(cookieHeader)
-    return { materials: this.loadMaterials() }
+  async listMaterials(@Headers('cookie') cookieHeader?: string) {
+    await this.requireFounder(cookieHeader)
+    return { materials: await this.loadMaterials() }
   }
 
   @Post('materials')
-  createMaterial(
+  async createMaterial(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
       expectedType: CreateMaterialDto,
@@ -370,10 +366,10 @@ export class AdminController {
       transform: true,
     })) body: CreateMaterialDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
+    const actor = await this.requireFounder(cookieHeader)
     const id = randomUUID()
     const createdAt = new Date().toISOString()
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO learning_materials
         (id, title, subject, content_type, description, external_url, created_by, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -388,8 +384,8 @@ export class AdminController {
       createdAt,
       createdAt,
     )
-    this.recordAudit(actor.id, null, 'MATERIAL_CREATED', body.title.trim(), createdAt)
-    return { material: this.loadMaterial(id) }
+    await this.recordAudit(actor.id, null, 'MATERIAL_CREATED', body.title.trim(), createdAt)
+    return { material: await this.loadMaterial(id) }
   }
 
   @Post('materials/:id/file')
@@ -409,20 +405,20 @@ export class AdminController {
         callback(null, `${randomUUID()}${extension ?? '.bin'}`)
       },
     }),
-    limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+    limits: { fileSize: process.env.VERCEL ? 4 * 1024 * 1024 : 50 * 1024 * 1024, files: 1 },
     fileFilter: (_request, file, callback) => {
       callback(uploadExtensions.has(file.mimetype) ? null : new BadRequestException('نوع الملف غير مسموح.'), uploadExtensions.has(file.mimetype))
     },
   }))
-  uploadMaterialFile(
+  async uploadMaterialFile(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') materialId: string,
     @UploadedFile() file: { filename: string; mimetype: string; size: number; path: string } | undefined,
   ) {
     try {
-      const actor = this.requireFounder(cookieHeader)
+      const actor = await this.requireFounder(cookieHeader)
       if (!file) throw new BadRequestException('اختر ملف PDF أو صورة أو فيديو مدعومًا.')
-      const material = this.database.db.prepare(`
+      const material = await this.database.db.prepare(`
         SELECT title, content_type, file_name FROM learning_materials WHERE id = ?
       `).get(materialId) as { title: string; content_type: string; file_name: string | null } | undefined
       if (!material) throw new NotFoundException('المادة غير موجودة.')
@@ -436,12 +432,13 @@ export class AdminController {
             : true
       if (!compatible) throw new BadRequestException('نوع الملف لا يطابق تصنيف المادة.')
       const updatedAt = new Date().toISOString()
-      this.database.db.prepare(`
-        UPDATE learning_materials SET file_name = ?, file_mime = ?, file_size = ?, updated_at = ?
+      await       await this.database.db.prepare(`
+        UPDATE learning_materials SET file_name = ?, file_mime = ?, file_size = ?, file_data = ?, updated_at = ?
         WHERE id = ?
-      `).run(file.filename, file.mimetype, file.size, updatedAt, materialId)
-      this.recordAudit(actor.id, null, 'MATERIAL_FILE_UPLOADED', `${material.title}: ${basename(file.filename)}`, updatedAt)
-      return { material: this.loadMaterial(materialId) }
+      `).run(file.filename, file.mimetype, file.size, readFileSync(file.path), updatedAt, materialId)
+      unlinkSync(file.path)
+      await this.recordAudit(actor.id, null, 'MATERIAL_FILE_UPLOADED', `${material.title}: ${basename(file.filename)}`, updatedAt)
+      return { material: await this.loadMaterial(materialId) }
     } catch (error) {
       if (file && existsSync(file.path)) unlinkSync(file.path)
       throw error
@@ -449,43 +446,43 @@ export class AdminController {
   }
 
   @Patch('materials/:id/publish')
-  publishMaterial(
+  async publishMaterial(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') materialId: string,
     @Body('published') published: boolean,
   ) {
-    const actor = this.requireFounder(cookieHeader)
+    const actor = await this.requireFounder(cookieHeader)
     if (typeof published !== 'boolean') throw new ConflictException('قيمة النشر غير صالحة.')
     const updatedAt = new Date().toISOString()
-    const updated = this.database.db.prepare(`
+    const updated = await this.database.db.prepare(`
       UPDATE learning_materials SET is_published = ?, updated_at = ? WHERE id = ?
     `).run(published ? 1 : 0, updatedAt, materialId)
     if (updated.changes === 0) throw new NotFoundException('المادة غير موجودة.')
-    this.recordAudit(actor.id, null, published ? 'MATERIAL_PUBLISHED' : 'MATERIAL_UNPUBLISHED', '', updatedAt)
+    await this.recordAudit(actor.id, null, published ? 'MATERIAL_PUBLISHED' : 'MATERIAL_UNPUBLISHED', '', updatedAt)
     return { success: true, published }
   }
 
   @Delete('materials/:id')
-  deleteMaterial(
+  async deleteMaterial(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') materialId: string,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const material = this.database.db.prepare(`
+    const actor = await this.requireFounder(cookieHeader)
+    const material = await this.database.db.prepare(`
       SELECT title, file_name FROM learning_materials WHERE id = ?
     `).get(materialId) as { title: string; file_name: string | null } | undefined
     if (!material) throw new NotFoundException('المادة غير موجودة.')
-    this.database.db.prepare('DELETE FROM learning_materials WHERE id = ?').run(materialId)
+    await this.database.db.prepare('DELETE FROM learning_materials WHERE id = ?').run(materialId)
     if (material.file_name) {
       const filePath = resolve(this.database.materialsDirectory, material.file_name)
       if (dirname(filePath) === this.database.materialsDirectory && existsSync(filePath)) unlinkSync(filePath)
     }
-    this.recordAudit(actor.id, null, 'MATERIAL_DELETED', material.title, new Date().toISOString())
+    await this.recordAudit(actor.id, null, 'MATERIAL_DELETED', material.title, new Date().toISOString())
     return { success: true }
   }
 
   @Patch('founders')
-  addFounder(
+  async addFounder(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
       expectedType: AddFounderDto,
@@ -494,9 +491,9 @@ export class AdminController {
       transform: true,
     })) body: AddFounderDto,
   ) {
-    const actor = this.requirePrimaryFounder(cookieHeader)
+    const actor = await this.requirePrimaryFounder(cookieHeader)
     const email = body.email.trim().toLowerCase()
-    const target = this.database.db.prepare(`
+    const target = await this.database.db.prepare(`
       SELECT id, role, account_status FROM users WHERE email = ?
     `).get(email) as { id: string; role: 'PLAYER' | 'FOUNDER'; account_status: string } | undefined
     if (!target || target.account_status !== 'ACTIVE') {
@@ -506,25 +503,20 @@ export class AdminController {
     if (target.id === actor.id) throw new ConflictException('لا يمكن تغيير رتبة حسابك بهذه العملية.')
 
     const createdAt = new Date().toISOString()
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      const promoted = this.database.db.prepare("UPDATE users SET role = 'FOUNDER' WHERE id = ? AND account_status = 'ACTIVE' AND role = 'PLAYER'")
+    await this.database.db.transaction(async () => {
+      const promoted = await this.database.db.prepare("UPDATE users SET role = 'FOUNDER' WHERE id = ? AND account_status = 'ACTIVE' AND role = 'PLAYER'")
         .run(target.id)
       if (promoted.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
-      this.database.db.prepare(`
+      await this.database.db.prepare(`
         INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
         VALUES (?, ?, ?, 'FOUNDER_GRANTED', ?, ?)
       `).run(randomUUID(), actor.id, target.id, `Founder role granted to ${email}`, createdAt)
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+    })
     return { success: true, userId: target.id, email }
   }
 
   @Delete('users/:id')
-  removeAccount(
+  async removeAccount(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
     @Body(new ValidationPipe({
@@ -534,8 +526,8 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const primaryFounder = this.database.db.prepare(
+    const actor = await this.requireFounder(cookieHeader)
+    const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     if (primaryFounder?.value === targetId) {
@@ -543,7 +535,7 @@ export class AdminController {
     }
     if (actor.id === targetId) throw new ConflictException('لا يمكن حذف حسابك الحالي.')
 
-    const target = this.database.db.prepare(`
+    const target = await this.database.db.prepare(`
       SELECT id, account_status FROM users WHERE id = ?
     `).get(targetId) as { id: string; account_status: string } | undefined
     if (!target || target.account_status !== 'ACTIVE') {
@@ -551,29 +543,24 @@ export class AdminController {
     }
 
     const deletedAt = new Date().toISOString()
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      const removed = this.database.db.prepare(`
+    await this.database.db.transaction(async () => {
+      const removed = await this.database.db.prepare(`
         UPDATE users SET account_status = 'DELETED', deleted_at = ?, deletion_reason = ?
         WHERE id = ? AND account_status = 'ACTIVE'
       `).run(deletedAt, body.reason.trim(), targetId)
       if (removed.changes !== 1) throw new NotFoundException('الحساب غير موجود أو سبق تعطيله.')
-      this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
-      this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(targetId)
-      this.database.db.prepare(`
+      await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
+      await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(targetId)
+      await this.database.db.prepare(`
         INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
         VALUES (?, ?, ?, 'ACCOUNT_REMOVED', ?, ?)
       `).run(randomUUID(), actor.id, targetId, body.reason.trim(), deletedAt)
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+    })
     return { success: true }
   }
 
   @Delete('users/:id/permanent')
-  permanentlyDeleteAccount(
+  async permanentlyDeleteAccount(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
     @Body(new ValidationPipe({
@@ -583,8 +570,8 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
-    const primaryFounder = this.database.db.prepare(
+    const actor = await this.requireFounder(cookieHeader)
+    const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     if (primaryFounder?.value === targetId) {
@@ -592,35 +579,30 @@ export class AdminController {
     }
     if (actor.id === targetId) throw new ConflictException('لا يمكن حذف حسابك الحالي.')
 
-    const target = this.database.db.prepare(`
+    const target = await this.database.db.prepare(`
       SELECT id, avatar_file_name FROM users WHERE id = ?
     `).get(targetId) as { id: string; avatar_file_name: string | null } | undefined
     if (!target) throw new NotFoundException('الحساب غير موجود.')
 
     const deletedAt = new Date().toISOString()
     const auditReason = body.reason.trim()
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.database.db.prepare('DELETE FROM admin_audit WHERE actor_id = ?').run(targetId)
-      this.database.db.prepare('UPDATE admin_audit SET target_id = NULL WHERE target_id = ?')
+    await this.database.db.transaction(async () => {
+      await this.database.db.prepare('DELETE FROM admin_audit WHERE actor_id = ?').run(targetId)
+      await this.database.db.prepare('UPDATE admin_audit SET target_id = NULL WHERE target_id = ?')
         .run(targetId)
-      this.database.db.prepare(`
+      await this.database.db.prepare(`
         INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
         VALUES (?, ?, ?, 'ACCOUNT_PERMANENTLY_DELETED', ?, ?)
       `).run(randomUUID(), actor.id, null, auditReason, deletedAt)
-      const erased = eraseAccountData(this.database.db, targetId, actor.id)
+      const erased = await eraseAccountData(this.database.db, targetId, actor.id)
       if (erased.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+    })
     this.removeAvatarFile(target.avatar_file_name)
     return { success: true, deleted: true }
   }
 
   @Delete('chat/messages/:id')
-  removeChatMessage(
+  async removeChatMessage(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') messageId: string,
     @Body(new ValidationPipe({
@@ -630,38 +612,33 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = this.requireFounder(cookieHeader)
+    const actor = await this.requireFounder(cookieHeader)
     const removedAt = new Date().toISOString()
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      const result = this.database.db.prepare(`
+    await this.database.db.transaction(async () => {
+      const result = await this.database.db.prepare(`
         UPDATE chat_messages SET content = '', deleted_at = ?, deleted_by = ?, deletion_reason = ?
         WHERE id = ? AND deleted_at IS NULL
       `).run(removedAt, actor.id, body.reason.trim(), messageId)
       if (result.changes === 0) throw new NotFoundException('الرسالة غير موجودة أو سبق حذفها.')
-      this.database.db.prepare(`
+      await this.database.db.prepare(`
         INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
         SELECT ?, ?, sender_id, 'CHAT_MESSAGE_REMOVED', ?, ? FROM chat_messages WHERE id = ?
       `).run(randomUUID(), actor.id, body.reason.trim(), removedAt, messageId)
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+    })
     return { success: true }
   }
 
   @Get('audit')
-  listAudit(@Headers('cookie') cookieHeader?: string) {
-    this.requireFounder(cookieHeader)
-    const entries = this.database.db.prepare(`
+  async listAudit(@Headers('cookie') cookieHeader?: string) {
+    await this.requireFounder(cookieHeader)
+    const entries = (await this.database.db.prepare(`
       SELECT a.id, a.action, a.reason, a.created_at,
         actor.display_name AS actor_name, target.display_name AS target_name
       FROM admin_audit a
       JOIN users actor ON actor.id = a.actor_id
       LEFT JOIN users target ON target.id = a.target_id
       ORDER BY a.created_at DESC LIMIT 100
-    `).all().map((row) => ({
+    `).all()).map((row) => ({
       id: String(row.id),
       action: String(row.action),
       reason: String(row.reason),
@@ -672,14 +649,14 @@ export class AdminController {
     return { entries }
   }
 
-  private loadMaterials() {
-    return this.database.db.prepare(`
+  private async loadMaterials() {
+    return (await this.database.db.prepare(`
       SELECT id, title, subject, content_type, description, external_url,
         file_name, file_mime, file_size, is_published, created_at, updated_at
       FROM learning_materials
       ORDER BY updated_at DESC
       LIMIT 500
-    `).all().map((row) => ({
+    `).all()).map((row) => ({
       id: String(row.id),
       title: String(row.title),
       subject: String(row.subject),
@@ -695,12 +672,12 @@ export class AdminController {
     }))
   }
 
-  private loadMaterial(id: string) {
-    return this.loadMaterials().find((material) => material.id === id) ?? null
+  private async loadMaterial(id: string) {
+    return (await this.loadMaterials()).find((material) => material.id === id) ?? null
   }
 
-  private recordAudit(actorId: string, targetId: string | null, action: string, reason: string, createdAt: string) {
-    this.database.db.prepare(`
+  private async recordAudit(actorId: string, targetId: string | null, action: string, reason: string, createdAt: string) {
+    await this.database.db.prepare(`
       INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(randomUUID(), actorId, targetId, action, reason, createdAt)
@@ -714,16 +691,16 @@ export class AdminController {
     }
   }
 
-  private requireFounder(cookieHeader: string | undefined) {
-    const user = this.authService.getUserForSession(getSessionToken(cookieHeader))
+  private async requireFounder(cookieHeader: string | undefined) {
+    const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
     if (!user) throw new UnauthorizedException('سجّل الدخول أولًا.')
     if (user.role !== 'FOUNDER') throw new ForbiddenException('هذه العملية متاحة للمؤسسين فقط.')
     return user
   }
 
-  private requirePrimaryFounder(cookieHeader: string | undefined) {
-    const user = this.requireFounder(cookieHeader)
-    const primaryFounder = this.database.db.prepare(
+  private async requirePrimaryFounder(cookieHeader: string | undefined) {
+    const user = await this.requireFounder(cookieHeader)
+    const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     if (primaryFounder?.value !== user.id) {

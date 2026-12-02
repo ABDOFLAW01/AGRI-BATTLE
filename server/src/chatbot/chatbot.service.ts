@@ -39,7 +39,7 @@ export class ChatbotService {
     if (!apiKey && !configuredEndpoint && !configuredModel) {
       const question = messages[messages.length - 1].content
       const response = this.replyFromLocalHelp(question)
-      this.recordInteraction(question, response.content, response.mode, userId)
+      await this.recordInteraction(question, response.content, response.mode, userId)
       return response
     }
 
@@ -106,12 +106,12 @@ export class ChatbotService {
       throw new ServiceUnavailableException('لم يُرجع المزوّد إجابة صالحة.')
     }
 
-    this.recordInteraction(messages[messages.length - 1].content, content, 'ai', userId)
+    await this.recordInteraction(messages[messages.length - 1].content, content, 'ai', userId)
     return { role: 'assistant' as const, content, mode: 'ai' as const }
   }
 
-  private recordInteraction(question: string, response: string, mode: 'local' | 'ai', userId: string | null) {
-    this.database.db.prepare(`
+  private async recordInteraction(question: string, response: string, mode: 'local' | 'ai', userId: string | null) {
+    await this.database.db.prepare(`
       INSERT INTO ai_interactions (id, user_id, question, response, mode, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(randomUUID(), userId, question, response, mode, new Date().toISOString())

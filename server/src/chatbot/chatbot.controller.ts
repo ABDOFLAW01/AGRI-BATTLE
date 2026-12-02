@@ -14,7 +14,7 @@ export class ChatbotController {
   ) {}
 
   @Post('message')
-  sendMessage(
+  async sendMessage(
     @Body(new ValidationPipe({
       expectedType: ChatbotRequestDto,
       whitelist: true,
@@ -24,7 +24,7 @@ export class ChatbotController {
     @Ip() ip: string,
     @Headers('cookie') cookieHeader?: string,
   ) {
-    const user = this.authService.getUserForSession(getSessionToken(cookieHeader))
+    const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
     return this.chatbotService.reply(body.messages, ip, user?.id ?? null, body.assistantType)
   }
 }

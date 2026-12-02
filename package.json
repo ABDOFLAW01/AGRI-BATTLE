@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "concurrently -k -n WEB,API -c cyan,magenta \"vite\" \"tsx watch --tsconfig tsconfig.server.json server/src/main.ts\"",
     "dev:web": "vite",
@@ -11,7 +14,7 @@
     "founder:setup": "tsx --tsconfig tsconfig.server.json server/src/scripts/create-founder.ts",
     "build": "tsc -b && tsc --noEmit --project tsconfig.server.json && tsc --noEmit --project tsconfig.api.json && vite build",
     "lint": "oxlint",
-    "test:api": "tsx --tsconfig tsconfig.server.json --test server/test/auth.service.test.ts server/test/auth.http.test.ts server/test/arena.http.test.ts server/test/admin-chat.http.test.ts server/test/vercel-proxy.test.ts",
+    "test:api": "tsx --tsconfig tsconfig.server.json --test server/test/database-adapter.test.ts server/test/auth.service.test.ts server/test/auth.http.test.ts server/test/arena.http.test.ts server/test/admin-chat.http.test.ts server/test/vercel-function.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -21,6 +24,7 @@
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "nodemailer": "^10.6.0",
+    "pg": "^8.16.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "reflect-metadata": "^0.2.2",
@@ -30,6 +34,7 @@
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
     "@types/node": "^24.19.2",
+    "@types/pg": "^8.15.5",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

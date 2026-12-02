@@ -12,18 +12,18 @@ export class PublicController {
   ) {}
 
   @Get('health')
-  getHealth() {
-    this.database.db.prepare('SELECT 1').get()
+  async getHealth() {
+    await this.database.db.prepare('SELECT 1').get()
     return {
       status: 'ok',
       service: 'agri-battle-api',
-      persistence: 'sqlite',
+      persistence: process.env.DATABASE_URL?.trim() ? 'postgresql' : 'sqlite',
       timestamp: new Date().toISOString(),
     }
   }
 
   @Get('public/summary')
-  getPublicSummary() {
+  async getPublicSummary() {
     return this.authService.getPublicSummary()
   }
 }

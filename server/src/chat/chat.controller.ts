@@ -28,15 +28,15 @@ export class ChatController {
   ) {}
 
   @Get('messages')
-  listMessages(@Headers('cookie') cookieHeader?: string) {
-    this.requireUser(cookieHeader)
-    const messages = this.database.db.prepare(`
+  async listMessages(@Headers('cookie') cookieHeader?: string) {
+    await this.requireUser(cookieHeader)
+    const messages = (await this.database.db.prepare(`
       SELECT m.id, m.sender_id, u.display_name, m.content, m.created_at, m.deleted_at
       FROM chat_messages m
       JOIN users u ON u.id = m.sender_id
       ORDER BY m.created_at DESC
       LIMIT 50
-    `).all().reverse().map((row) => ({
+    `).all()).reverse().map((row) => ({
       id: String(row.id),
       senderId: String(row.sender_id),
       senderName: String(row.display_name),
@@ -48,7 +48,7 @@ export class ChatController {
   }
 
   @Post('messages')
-  sendMessage(
+  async sendMessage(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
       expectedType: SendChatMessageDto,
@@ -57,13 +57,13 @@ export class ChatController {
       transform: true,
     })) body: SendChatMessageDto,
   ) {
-    const user = this.requireUser(cookieHeader)
+    const user = await this.requireUser(cookieHeader)
     this.enforceRateLimit(user.id)
     const content = body.content.trim()
     if (!content) throw new HttpException('لا يمكن إرسال رسالة فارغة.', HttpStatus.BAD_REQUEST)
     const id = randomUUID()
     const createdAt = new Date().toISOString()
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO chat_messages (id, sender_id, content, created_at)
       VALUES (?, ?, ?, ?)
     `).run(id, user.id, content, createdAt)
@@ -79,8 +79,8 @@ export class ChatController {
     }
   }
 
-  private requireUser(cookieHeader: string | undefined) {
-    const user = this.authService.getUserForSession(getSessionToken(cookieHeader))
+  private async requireUser(cookieHeader: string | undefined) {
+    const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
     if (!user) throw new UnauthorizedException('سجّل الدخول لاستخدام الدردشة.')
     return user
   }

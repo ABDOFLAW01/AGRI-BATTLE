@@ -88,19 +88,15 @@ export class AuthService {
     const createdAt = new Date().toISOString()
     const token = randomBytes(32).toString('base64url')
 
-    let transactionOpen = false
     try {
-      this.database.db.exec('BEGIN IMMEDIATE')
-      transactionOpen = true
-      this.database.db.prepare(`
-        INSERT INTO users (id, email, display_name, phone_number, password_hash, role, created_at)
-        VALUES (?, ?, ?, ?, ?, 'PLAYER', ?)
-      `).run(id, email, displayName, phoneNumber, passwordHash, createdAt)
-      this.insertSession(token, id, createdAt)
-      this.database.db.exec('COMMIT')
-      transactionOpen = false
+      await this.database.db.transaction(async () => {
+        await this.database.db.prepare(`
+          INSERT INTO users (id, email, display_name, phone_number, password_hash, role, created_at)
+          VALUES (?, ?, ?, ?, ?, 'PLAYER', ?)
+        `).run(id, email, displayName, phoneNumber, passwordHash, createdAt)
+        await this.insertSession(token, id, createdAt)
+      })
     } catch (error) {
-      if (transactionOpen) this.database.db.exec('ROLLBACK')
       if (this.isUniqueViolation(error)) {
         throw new ConflictException('البريد الإلكتروني أو اسم العرض أو رقم الهاتف مستخدم بالفعل.')
       }
@@ -108,7 +104,7 @@ export class AuthService {
     }
 
     return {
-      user: this.getUserById(id),
+      user: await this.getUserById(id),
       token,
     }
   }
@@ -116,7 +112,7 @@ export class AuthService {
   async login(emailInput: string, password: string, clientIp = 'local') {
     this.enforceRateLimit(`login:${clientIp}`, 60, 15 * 60 * 1000)
     const email = normalizeEmail(emailInput)
-    const row = this.database.db.prepare(`
+    const row = await this.database.db.prepare(`
       SELECT id, email, display_name, password_hash, role, created_at
       FROM users WHERE email = ? AND account_status = 'ACTIVE'
     `).get(email) as UserRow | undefined
@@ -132,7 +128,7 @@ export class AuthService {
 
     const token = randomBytes(32).toString('base64url')
     const createdAt = new Date().toISOString()
-    this.insertSession(token, row.id, createdAt)
+    await this.insertSession(token, row.id, createdAt)
     return { user: toAuthUser(row), token }
   }
 
@@ -144,11 +140,11 @@ export class AuthService {
     this.enforceRateLimit(`password-reset:${clientIp}`, 5, 15 * 60 * 1000)
   }
 
-  createPasswordResetToken(emailInput: string, clientIp: string) {
+  async createPasswordResetToken(emailInput: string, clientIp: string) {
     this.enforcePasswordResetRateLimit(clientIp)
     const email = normalizeEmail(emailInput)
     this.enforceRateLimit(`password-reset-email:${this.hashToken(email)}`, 3, 60 * 60 * 1000)
-    const user = this.database.db.prepare(`
+    const user = await this.database.db.prepare(`
       SELECT id, email FROM users WHERE email = ? AND account_status = 'ACTIVE'
     `).get(email) as { id: string; email: string } | undefined
     if (!user) return null
@@ -156,17 +152,17 @@ export class AuthService {
     const token = randomBytes(32).toString('base64url')
     const createdAt = new Date().toISOString()
     const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString()
-    this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(user.id)
-    this.database.db.prepare('DELETE FROM password_reset_tokens WHERE expires_at <= ?').run(createdAt)
-    this.database.db.prepare(`
+    await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(user.id)
+    await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE expires_at <= ?').run(createdAt)
+    await this.database.db.prepare(`
       INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, created_at)
       VALUES (?, ?, ?, ?)
     `).run(this.hashToken(token), user.id, expiresAt, createdAt)
     return { email: user.email, token }
   }
 
-  discardPasswordResetToken(token: string) {
-    this.database.db.prepare('DELETE FROM password_reset_tokens WHERE token_hash = ?')
+  async discardPasswordResetToken(token: string) {
+    await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE token_hash = ?')
       .run(this.hashToken(token))
   }
 
@@ -174,42 +170,37 @@ export class AuthService {
     this.enforceRateLimit(`password-reset-confirm:${clientIp}`, 10, 15 * 60 * 1000)
     const tokenHash = this.hashToken(token)
     const currentTime = new Date().toISOString()
-    const reset = this.database.db.prepare(`
+    const reset = await this.database.db.prepare(`
       SELECT user_id FROM password_reset_tokens
       WHERE token_hash = ? AND expires_at > ?
     `).get(tokenHash, currentTime) as { user_id: string } | undefined
     if (!reset) throw new BadRequestException('رابط الاستعادة غير صالح أو انتهت صلاحيته.')
 
     const passwordHash = await this.hashPassword(newPassword)
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      const consumed = this.database.db.prepare(`
+    await this.database.db.transaction(async () => {
+      const consumed = await this.database.db.prepare(`
         DELETE FROM password_reset_tokens WHERE token_hash = ? AND expires_at > ?
       `).run(tokenHash, new Date().toISOString())
       if (consumed.changes !== 1) {
         throw new BadRequestException('رابط الاستعادة غير صالح أو انتهت صلاحيته.')
       }
-      const updated = this.database.db.prepare(`
+      const updated = await this.database.db.prepare(`
         UPDATE users SET password_hash = ?
         WHERE id = ? AND account_status = 'ACTIVE'
       `).run(passwordHash, reset.user_id)
       if (updated.changes !== 1) {
         throw new BadRequestException('تعذّر استعادة هذا الحساب.')
       }
-      this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(reset.user_id)
-      this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(reset.user_id)
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+      await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(reset.user_id)
+      await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(reset.user_id)
+    })
     return { success: true }
   }
 
-  loginWithGoogle(emailInput: string, displayName: string, clientIp: string) {
+  async loginWithGoogle(emailInput: string, displayName: string, clientIp: string) {
     this.enforceGoogleLoginRateLimit(clientIp)
     const email = normalizeEmail(emailInput)
-    const existing = this.database.db.prepare(`
+    const existing = await this.database.db.prepare(`
       SELECT id, email, display_name, password_hash, role, created_at, account_status
       FROM users WHERE email = ?
     `).get(email) as (UserRow & { account_status: string }) | undefined
@@ -218,15 +209,15 @@ export class AuthService {
         throw new UnauthorizedException('تعذّر تسجيل الدخول بهذا الحساب.')
       }
       const token = randomBytes(32).toString('base64url')
-      this.insertSession(token, existing.id, new Date().toISOString())
+      await this.insertSession(token, existing.id, new Date().toISOString())
       return { user: toAuthUser(existing), token }
     }
 
     const registrationToken = randomBytes(32).toString('base64url')
     const createdAt = new Date().toISOString()
-    const normalizedName = this.uniqueGoogleDisplayName(displayName, email)
-    this.database.db.prepare('DELETE FROM google_registration_tokens WHERE expires_at <= ?').run(createdAt)
-    this.database.db.prepare(`
+    const normalizedName = await this.uniqueGoogleDisplayName(displayName, email)
+    await this.database.db.prepare('DELETE FROM google_registration_tokens WHERE expires_at <= ?').run(createdAt)
+    await this.database.db.prepare(`
       INSERT INTO google_registration_tokens (token_hash, email, display_name, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?)
     `).run(
@@ -242,7 +233,7 @@ export class AuthService {
   async completeGoogleRegistration(token: string, phoneInput: string) {
     const tokenHash = this.hashToken(token)
     const now = new Date().toISOString()
-    const pending = this.database.db.prepare(`
+    const pending = await this.database.db.prepare(`
       SELECT email, display_name FROM google_registration_tokens
       WHERE token_hash = ? AND expires_at > ?
     `).get(tokenHash, now) as { email: string; display_name: string } | undefined
@@ -257,60 +248,58 @@ export class AuthService {
     const tokenForSession = randomBytes(32).toString('base64url')
     const createdAt = new Date().toISOString()
 
-    this.database.db.exec('BEGIN IMMEDIATE')
     try {
-      const currentPending = this.database.db.prepare(`
-        SELECT email, display_name FROM google_registration_tokens
-        WHERE token_hash = ? AND expires_at > ?
-      `).get(tokenHash, new Date().toISOString()) as { email: string; display_name: string } | undefined
-      if (!currentPending) {
-        throw new BadRequestException('انتهت صلاحية تسجيل Google. ابدأ تسجيل الدخول مرة أخرى.')
-      }
-      const existing = this.database.db.prepare(`
-        SELECT id, email, display_name, password_hash, role, created_at, account_status
-        FROM users WHERE email = ?
-      `).get(currentPending.email) as (UserRow & { account_status: string }) | undefined
-      if (existing) {
-        if (existing.account_status !== 'ACTIVE') {
-          throw new UnauthorizedException('تعذّر تسجيل الدخول بهذا الحساب.')
+      return await this.database.db.transaction(async () => {
+        const currentPending = await this.database.db.prepare(`
+          SELECT email, display_name FROM google_registration_tokens
+          WHERE token_hash = ? AND expires_at > ?
+        `).get(tokenHash, new Date().toISOString()) as { email: string; display_name: string } | undefined
+        if (!currentPending) {
+          throw new BadRequestException('انتهت صلاحية تسجيل Google. ابدأ تسجيل الدخول مرة أخرى.')
         }
-        this.database.db.prepare('DELETE FROM google_registration_tokens WHERE token_hash = ?').run(tokenHash)
-        this.insertSession(tokenForSession, existing.id, createdAt)
-        this.database.db.exec('COMMIT')
-        return { user: toAuthUser(existing), token: tokenForSession }
-      }
+        const existing = await this.database.db.prepare(`
+          SELECT id, email, display_name, password_hash, role, created_at, account_status
+          FROM users WHERE email = ?
+        `).get(currentPending.email) as (UserRow & { account_status: string }) | undefined
+        if (existing) {
+          if (existing.account_status !== 'ACTIVE') {
+            throw new UnauthorizedException('تعذّر تسجيل الدخول بهذا الحساب.')
+          }
+          await this.database.db.prepare('DELETE FROM google_registration_tokens WHERE token_hash = ?').run(tokenHash)
+          await this.insertSession(tokenForSession, existing.id, createdAt)
+          return { user: toAuthUser(existing), token: tokenForSession }
+        }
 
-      const uniqueName = this.uniqueGoogleDisplayName(currentPending.display_name, currentPending.email)
-      this.database.db.prepare(`
-        INSERT INTO users (id, email, display_name, phone_number, password_hash, role, created_at)
-        VALUES (?, ?, ?, ?, ?, 'PLAYER', ?)
-      `).run(userId, currentPending.email, uniqueName, phoneNumber, passwordHash, createdAt)
-      this.database.db.prepare('DELETE FROM google_registration_tokens WHERE token_hash = ?').run(tokenHash)
-      this.insertSession(tokenForSession, userId, createdAt)
-      this.database.db.exec('COMMIT')
+        const uniqueName = await this.uniqueGoogleDisplayName(currentPending.display_name, currentPending.email)
+        await this.database.db.prepare(`
+          INSERT INTO users (id, email, display_name, phone_number, password_hash, role, created_at)
+          VALUES (?, ?, ?, ?, ?, 'PLAYER', ?)
+        `).run(userId, currentPending.email, uniqueName, phoneNumber, passwordHash, createdAt)
+        await this.database.db.prepare('DELETE FROM google_registration_tokens WHERE token_hash = ?').run(tokenHash)
+        await this.insertSession(tokenForSession, userId, createdAt)
+        return { user: await this.getUserById(userId), token: tokenForSession }
+      })
     } catch (error) {
-      this.database.db.exec('ROLLBACK')
       if (this.isUniqueViolation(error)) {
         throw new ConflictException('رقم الهاتف مستخدم بالفعل. استخدم رقمًا آخر.')
       }
       throw error
     }
-    return { user: this.getUserById(userId), token: tokenForSession }
   }
 
-  logout(token: string | null) {
+  async logout(token: string | null) {
     if (token) {
-      this.database.db.prepare('DELETE FROM sessions WHERE token_hash = ?')
+      await this.database.db.prepare('DELETE FROM sessions WHERE token_hash = ?')
         .run(this.hashToken(token))
     }
   }
 
-  getUserForSession(token: string | null): AuthUser | null {
+  async getUserForSession(token: string | null): Promise<AuthUser | null> {
     if (!token) return null
 
     const tokenHash = this.hashToken(token)
     const now = new Date().toISOString()
-    const row = this.database.db.prepare(`
+    const row = await this.database.db.prepare(`
       SELECT u.id, u.email, u.display_name, u.password_hash, u.role, u.created_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
@@ -318,7 +307,7 @@ export class AuthService {
     `).get(tokenHash, now) as UserRow | undefined
 
     if (!row) return null
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?
     `).run(now, tokenHash)
     return toAuthUser(row)
@@ -332,7 +321,7 @@ export class AuthService {
   ) {
     if (!sessionToken) throw new UnauthorizedException('سجّل الدخول لتغيير كلمة المرور.')
     this.enforceRateLimit(`password-change:${userId}`, 5, 15 * 60 * 1000)
-    const row = this.database.db.prepare(
+    const row = await this.database.db.prepare(
       'SELECT password_hash FROM users WHERE id = ? AND account_status = \'ACTIVE\'',
     ).get(userId) as { password_hash: string } | undefined
     if (!row || !(await this.verifyPassword(currentPassword, row.password_hash))) {
@@ -341,24 +330,19 @@ export class AuthService {
 
     const passwordHash = await this.hashPassword(newPassword)
     const tokenHash = this.hashToken(sessionToken)
-    this.database.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.database.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+    await this.database.db.transaction(async () => {
+      await this.database.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
         .run(passwordHash, userId)
-      this.database.db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
+      await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?')
         .run(userId, tokenHash)
-      this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(userId)
-      this.database.db.exec('COMMIT')
-    } catch (error) {
-      this.database.db.exec('ROLLBACK')
-      throw error
-    }
+      await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(userId)
+    })
     return { success: true }
   }
 
   async verifyCurrentPassword(userId: string, currentPassword: string) {
     this.enforceRateLimit(`account-delete:${userId}`, 5, 15 * 60 * 1000)
-    const row = this.database.db.prepare(
+    const row = await this.database.db.prepare(
       'SELECT password_hash FROM users WHERE id = ? AND account_status = \'ACTIVE\'',
     ).get(userId) as { password_hash: string } | undefined
     if (!row || !(await this.verifyPassword(currentPassword, row.password_hash))) {
@@ -394,7 +378,7 @@ export class AuthService {
       throw new UnauthorizedException('البريد لا يطابق بريد المؤسس المُعدّ على الخادم.')
     }
 
-    const founderExists = this.database.db.prepare(
+    const founderExists = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     if (founderExists) {
@@ -407,28 +391,24 @@ export class AuthService {
     const createdAt = new Date().toISOString()
     const token = randomBytes(32).toString('base64url')
 
-    let transactionOpen = false
     try {
-      this.database.db.exec('BEGIN IMMEDIATE')
-      transactionOpen = true
-      const currentFounder = this.database.db.prepare(
-        "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
-      ).get()
-      if (currentFounder) {
-        throw new ConflictException('تم إنشاء حساب المؤسس بالفعل.')
-      }
-      this.database.db.prepare(`
-        INSERT INTO users (id, email, display_name, password_hash, role, created_at)
-        VALUES (?, ?, ?, ?, 'FOUNDER', ?)
-      `).run(id, email, displayName, passwordHash, createdAt)
-      this.database.db.prepare(`
-        INSERT INTO system_settings (key, value) VALUES ('founder_user_id', ?)
-      `).run(id)
-      this.insertSession(token, id, createdAt)
-      this.database.db.exec('COMMIT')
-      transactionOpen = false
+      await this.database.db.transaction(async () => {
+        const currentFounder = await this.database.db.prepare(
+          "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+        ).get()
+        if (currentFounder) {
+          throw new ConflictException('تم إنشاء حساب المؤسس بالفعل.')
+        }
+        await this.database.db.prepare(`
+          INSERT INTO users (id, email, display_name, password_hash, role, created_at)
+          VALUES (?, ?, ?, ?, 'FOUNDER', ?)
+        `).run(id, email, displayName, passwordHash, createdAt)
+        await this.database.db.prepare(`
+          INSERT INTO system_settings (key, value) VALUES ('founder_user_id', ?)
+        `).run(id)
+        await this.insertSession(token, id, createdAt)
+      })
     } catch (error) {
-      if (transactionOpen) this.database.db.exec('ROLLBACK')
       if (error instanceof ConflictException) throw error
       if (this.isUniqueViolation(error)) {
         throw new ConflictException('البريد الإلكتروني أو اسم العرض مستخدم بالفعل.')
@@ -437,16 +417,16 @@ export class AuthService {
     }
 
     return {
-      user: this.getUserById(id),
+      user: await this.getUserById(id),
       token,
     }
   }
 
-  getPublicSummary() {
-    const userCount = this.database.db.prepare(
+  async getPublicSummary() {
+    const userCount = await this.database.db.prepare(
       "SELECT COUNT(*) AS count FROM users WHERE role = 'PLAYER' AND account_status = 'ACTIVE'",
     ).get() as { count: number }
-    const founder = this.database.db.prepare(`
+    const founder = await this.database.db.prepare(`
       SELECT u.display_name
       FROM users u
       JOIN system_settings s ON s.key = 'founder_user_id' AND s.value = u.id
@@ -460,7 +440,7 @@ export class AuthService {
     const chatbotMode = chatbotApiKey ? 'ai' : 'local'
 
     return {
-      registeredPlayers: userCount.count,
+      registeredPlayers: Number(userCount.count),
       founder: founder ? { displayName: founder.display_name } : null,
       chatbotAvailable: Boolean(chatbotApiKey) || !hasProviderOverrides,
       chatbotMode,
@@ -482,8 +462,8 @@ export class AuthService {
     }
   }
 
-  private getUserById(id: string): AuthUser {
-    const row = this.database.db.prepare(`
+  private async getUserById(id: string): Promise<AuthUser> {
+    const row = await this.database.db.prepare(`
       SELECT id, email, display_name, password_hash, role, created_at
       FROM users WHERE id = ?
     `).get(id) as UserRow | undefined
@@ -507,12 +487,12 @@ export class AuthService {
     return timingSafeEqual(actual, expected)
   }
 
-  private insertSession(token: string, userId: string, createdAt: string) {
+  private async insertSession(token: string, userId: string, createdAt: string) {
     const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString()
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       DELETE FROM sessions WHERE expires_at <= ?
     `).run(createdAt)
-    this.database.db.prepare(`
+    await this.database.db.prepare(`
       INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at)
       VALUES (?, ?, ?, ?, ?)
     `).run(this.hashToken(token), userId, expiresAt, createdAt, createdAt)
@@ -523,10 +503,12 @@ export class AuthService {
   }
 
   private isUniqueViolation(error: unknown) {
-    return error instanceof Error && error.message.includes('UNIQUE constraint failed')
+    return error instanceof Error
+      && (('code' in error && error.code === '23505')
+        || error.message.includes('UNIQUE constraint failed'))
   }
 
-  private uniqueGoogleDisplayName(name: string, email: string) {
+  private async uniqueGoogleDisplayName(name: string, email: string) {
     const preferred = name.trim().normalize('NFKC').replace(/\s+/g, ' ')
     const fallback = email.slice(0, email.lastIndexOf('@')).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24)
     const base = preferred.length >= 2 && preferred.toLocaleLowerCase('ar') !== 'الحداد'
@@ -536,8 +518,8 @@ export class AuthService {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const suffix = attempt === 0 ? '' : `-${randomBytes(2).toString('hex')}`
       const candidate = `${base.slice(0, 24 - suffix.length)}${suffix}`
-      const existing = this.database.db.prepare(
-        'SELECT id FROM users WHERE display_name = ?',
+      const existing = await this.database.db.prepare(
+        'SELECT id FROM users WHERE lower(display_name) = lower(?)',
       ).get(candidate)
       if (!existing) return candidate
     }

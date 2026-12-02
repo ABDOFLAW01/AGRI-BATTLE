@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'agri-battle-auth-'))
 process.env.AGRI_BATTLE_DB = join(temporaryDirectory, 'auth.sqlite')
+delete process.env.DATABASE_URL
 process.env.FOUNDER_SETUP_SECRET = 'test-only-founder-secret'
 
 const { DatabaseService } = await import('../src/database/database.service')
@@ -14,8 +15,8 @@ const { AuthService } = await import('../src/auth/auth.service')
 let database = new DatabaseService()
 let auth = new AuthService(database)
 
-after(() => {
-  database.onModuleDestroy()
+after(async () => {
+  await database.onModuleDestroy()
   rmSync(temporaryDirectory, { recursive: true, force: true })
 })
 
@@ -28,14 +29,14 @@ test('registers a persisted player and authenticates a session', async () => {
   })
 
   assert.equal(registered.user.role, 'PLAYER')
-  assert.equal(auth.getUserForSession(registered.token)?.id, registered.user.id)
+  assert.equal((await auth.getUserForSession(registered.token))?.id, registered.user.id)
 
   const loggedIn = await auth.login('PLAYER@example.test', 'a-strong-test-password')
   assert.equal(loggedIn.user.id, registered.user.id)
-  assert.equal(auth.getUserForSession(loggedIn.token)?.email, 'player@example.test')
+  assert.equal((await auth.getUserForSession(loggedIn.token))?.email, 'player@example.test')
 
-  auth.logout(loggedIn.token)
-  assert.equal(auth.getUserForSession(loggedIn.token), null)
+  await auth.logout(loggedIn.token)
+  assert.equal(await auth.getUserForSession(loggedIn.token), null)
 })
 
 test('rejects duplicate accounts and invalid passwords', async () => {
@@ -91,7 +92,7 @@ test('only the configured bootstrap secret can create one founder', async () => 
 })
 
 test('accounts survive closing and reopening the database', async () => {
-  database.onModuleDestroy()
+  await database.onModuleDestroy()
   database = new DatabaseService()
   auth = new AuthService(database)
 

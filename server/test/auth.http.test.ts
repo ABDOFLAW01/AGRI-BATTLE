@@ -9,6 +9,7 @@ import { AuthService } from '../src/auth/auth.service'
 
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'agri-battle-http-'))
 process.env.AGRI_BATTLE_DB = join(temporaryDirectory, 'http.sqlite')
+delete process.env.DATABASE_URL
 process.env.FOUNDER_SETUP_SECRET = 'test-only-http-secret'
 delete process.env.CHATBOT_API_KEY
 delete process.env.CHATBOT_API_URL
@@ -412,7 +413,7 @@ test('password reset tokens are one-time and Google registrations still require 
   assert.equal(registered.status, 201)
   const oldCookie = registered.headers.get('set-cookie')!.split(';', 1)[0]
   const authService = app.get(AuthService)
-  const reset = authService.createPasswordResetToken('recovery@example.test', 'recovery-service-test')
+  const reset = await authService.createPasswordResetToken('recovery@example.test', 'recovery-service-test')
   assert.ok(reset)
 
   const resetResponse = await fetch(`${baseUrl}/api/auth/password-reset/confirm`, {
@@ -442,11 +443,11 @@ test('password reset tokens are one-time and Google registrations still require 
   const unavailableGoogle = await fetch(`${baseUrl}/api/auth/google`, { redirect: 'manual' })
   assert.equal(unavailableGoogle.status, 503)
 
-  const googlePending = authService.loginWithGoogle('google-user@example.test', 'Google User', 'google-service-test')
+  const googlePending = await authService.loginWithGoogle('google-user@example.test', 'Google User', 'google-service-test')
   assert.ok('registrationToken' in googlePending)
   const googleRegistration = await authService.completeGoogleRegistration(googlePending.registrationToken, '+20105550120')
   assert.equal(googleRegistration.user.email, 'google-user@example.test')
-  const googleLogin = authService.loginWithGoogle('google-user@example.test', 'Google User', 'google-service-test')
+  const googleLogin = await authService.loginWithGoogle('google-user@example.test', 'Google User', 'google-service-test')
   assert.equal(googleLogin.user.id, googleRegistration.user.id)
 })
 
