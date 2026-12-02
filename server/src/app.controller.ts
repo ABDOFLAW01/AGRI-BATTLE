@@ -1,1 +1,1 @@
-export { PublicController as AppController } from './public.controller'
+export { PublicController as AppController } from './public.controller.js'

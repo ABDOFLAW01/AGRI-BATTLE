@@ -13,8 +13,8 @@ import {
 } from '@nestjs/common'
 import type { Response } from 'express'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { AuthService } from './auth.service'
-import { EmailService } from './email.service'
+import { AuthService } from './auth.service.js'
+import { EmailService } from './email.service.js'
 import {
   CompleteGoogleRegistrationDto,
   FounderBootstrapDto,
@@ -22,8 +22,8 @@ import {
   RegisterDto,
   RequestPasswordResetDto,
   ResetPasswordDto,
-} from './auth.dto'
-import { clearSessionCookie, getSessionToken, SESSION_COOKIE_NAME } from './session-cookie'
+} from './auth.dto.js'
+import { clearSessionCookie, getSessionToken, SESSION_COOKIE_NAME } from './session-cookie.js'
 
 const COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 const GOOGLE_STATE_COOKIE = 'agri_google_state'

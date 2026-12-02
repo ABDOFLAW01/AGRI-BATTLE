@@ -1,6 +1,6 @@
 import { Controller, Get, Inject } from '@nestjs/common'
-import { DatabaseService } from './database/database.service'
-import { AuthService } from './auth/auth.service'
+import { DatabaseService } from './database/database.service.js'
+import { AuthService } from './auth/auth.service.js'
 
 @Controller('api')
 export class PublicController {

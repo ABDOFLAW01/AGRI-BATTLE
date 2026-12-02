@@ -1,8 +1,8 @@
 import { Body, Controller, Headers, Inject, Ip, Post, ValidationPipe } from '@nestjs/common'
-import { AuthService } from '../auth/auth.service'
-import { getSessionToken } from '../auth/session-cookie'
-import { ChatbotRequestDto } from './chatbot.dto'
-import { ChatbotService } from './chatbot.service'
+import { AuthService } from '../auth/auth.service.js'
+import { getSessionToken } from '../auth/session-cookie.js'
+import { ChatbotRequestDto } from './chatbot.dto.js'
+import { ChatbotService } from './chatbot.service.js'
 
 @Controller('api/chatbot')
 export class ChatbotController {

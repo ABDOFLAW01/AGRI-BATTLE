@@ -16,12 +16,12 @@ import {
   scrypt,
   timingSafeEqual,
 } from 'node:crypto'
-import { DatabaseService } from '../database/database.service'
+import { DatabaseService } from '../database/database.service.js'
 import type {
   AuthUser,
   FounderBootstrapDto,
   RegisterDto,
-} from './auth.dto'
+} from './auth.dto.js'
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000

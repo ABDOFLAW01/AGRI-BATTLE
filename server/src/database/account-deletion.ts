@@ -1,4 +1,4 @@
-import type { DatabaseAdapter } from './database-adapter'
+import type { DatabaseAdapter } from './database-adapter.js'
 
 export async function eraseAccountData(
   database: DatabaseAdapter,

@@ -7,8 +7,8 @@ import {
   Inject,
 } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
-import { DatabaseService } from '../database/database.service'
-import type { ChatbotMessageDto } from './chatbot.dto'
+import { DatabaseService } from '../database/database.service.js'
+import type { ChatbotMessageDto } from './chatbot.dto.js'
 
 @Injectable()
 export class ChatbotService {

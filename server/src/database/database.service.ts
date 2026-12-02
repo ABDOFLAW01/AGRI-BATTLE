@@ -3,8 +3,8 @@ import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Pool } from 'pg'
-import { DatabaseAdapter, PostgresDatabaseAdapter, SqliteDatabaseAdapter } from './database-adapter'
-import { POSTGRES_SCHEMA } from './postgres-schema'
+import { DatabaseAdapter, PostgresDatabaseAdapter, SqliteDatabaseAdapter } from './database-adapter.js'
+import { POSTGRES_SCHEMA } from './postgres-schema.js'
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {

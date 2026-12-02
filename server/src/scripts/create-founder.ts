@@ -3,8 +3,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { AuthService } from '../auth/auth.service'
-import { DatabaseService } from '../database/database.service'
+import { AuthService } from '../auth/auth.service.js'
+import { DatabaseService } from '../database/database.service.js'
 
 async function readHidden(prompt: string) {
   if (!stdin.isTTY || !stdin.setRawMode) {

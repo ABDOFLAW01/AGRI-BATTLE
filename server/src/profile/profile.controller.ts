@@ -23,12 +23,12 @@ import { diskStorage } from 'multer'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
-import { AuthService } from '../auth/auth.service'
-import { ChangePasswordDto, DeleteAccountDto } from '../auth/auth.dto'
-import { clearSessionCookie, getSessionToken } from '../auth/session-cookie'
-import { eraseAccountData } from '../database/account-deletion'
-import { DatabaseService } from '../database/database.service'
-import { UpdateProfileDto } from './profile.dto'
+import { AuthService } from '../auth/auth.service.js'
+import { ChangePasswordDto, DeleteAccountDto } from '../auth/auth.dto.js'
+import { clearSessionCookie, getSessionToken } from '../auth/session-cookie.js'
+import { eraseAccountData } from '../database/account-deletion.js'
+import { DatabaseService } from '../database/database.service.js'
+import { UpdateProfileDto } from './profile.dto.js'
 
 interface ProfileRow {
   id: string

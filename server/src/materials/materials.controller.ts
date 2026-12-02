@@ -1,7 +1,7 @@
 import { Controller, Get, Inject, NotFoundException, Param, StreamableFile } from '@nestjs/common'
 import { createReadStream, existsSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
-import { DatabaseService } from '../database/database.service'
+import { DatabaseService } from '../database/database.service.js'
 
 const allowedTypes = new Set([
   'application/pdf',

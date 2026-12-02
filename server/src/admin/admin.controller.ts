@@ -22,10 +22,10 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { FileInterceptor } from '@nestjs/platform-express'
 import { diskStorage } from 'multer'
 import { basename, dirname, resolve } from 'node:path'
-import { AuthService } from '../auth/auth.service'
-import { getSessionToken } from '../auth/session-cookie'
-import { eraseAccountData } from '../database/account-deletion'
-import { DatabaseService } from '../database/database.service'
+import { AuthService } from '../auth/auth.service.js'
+import { getSessionToken } from '../auth/session-cookie.js'
+import { eraseAccountData } from '../database/account-deletion.js'
+import { DatabaseService } from '../database/database.service.js'
 import {
   AddFounderDto,
   AddUserNoteDto,
@@ -34,7 +34,7 @@ import {
   RemoveAccountDto,
   UpdateAdminUserDto,
   UpdateExamStatusDto,
-} from './admin.dto'
+} from './admin.dto.js'
 
 const uploadExtensions = new Map<string, string>([
   ['application/pdf', '.pdf'],

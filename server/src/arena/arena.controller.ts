@@ -14,10 +14,10 @@ import {
   ValidationPipe,
 } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
-import { AuthService } from '../auth/auth.service'
-import { getSessionToken } from '../auth/session-cookie'
-import { DatabaseService } from '../database/database.service'
-import { CreateQuestionDto, SubmitAnswerDto } from './arena.dto'
+import { AuthService } from '../auth/auth.service.js'
+import { getSessionToken } from '../auth/session-cookie.js'
+import { DatabaseService } from '../database/database.service.js'
+import { CreateQuestionDto, SubmitAnswerDto } from './arena.dto.js'
 
 interface QuestionRow {
   id: string

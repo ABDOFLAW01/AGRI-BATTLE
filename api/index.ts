@@ -2,7 +2,7 @@ import { ValidationPipe } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import type { INestApplication } from '@nestjs/common'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { AppModule } from '../server/src/app.module'
+import { AppModule } from '../server/src/app.module.js'
 
 export const config = { api: { bodyParser: false } }
 
