@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 type Language = 'ar' | 'en'
-type User = { id: string; displayName: string; role: 'PLAYER' | 'FOUNDER' }
+type User = { id: string; displayName: string; role: 'PLAYER' | 'ADMIN' | 'FOUNDER' }
 type Question = {
   id: string
   prompt: string
@@ -16,7 +16,7 @@ type AdminAccount = {
   id: string
   email: string
   displayName: string
-  role: 'PLAYER' | 'FOUNDER'
+  role: 'PLAYER' | 'ADMIN' | 'FOUNDER'
   points: number
   targetPoints: number
   wins: number
@@ -295,8 +295,6 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
   const [chatEntries, setChatEntries] = useState<AdminChatEntry[]>([])
   const [aiInteractions, setAiInteractions] = useState<AdminAiInteraction[]>([])
   const [materials, setMaterials] = useState<AdminMaterial[]>([])
-  const [canAddFounders, setCanAddFounders] = useState(false)
-  const [founderEmail, setFounderEmail] = useState('')
   const [removalReasons, setRemovalReasons] = useState<Record<string, string>>({})
   const [permanentDeleteReasons, setPermanentDeleteReasons] = useState<Record<string, string>>({})
   const [mutatingAccountId, setMutatingAccountId] = useState<string | null>(null)
@@ -327,7 +325,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
   }
 
   useEffect(() => {
-    if (!user || user.role !== 'FOUNDER') return
+    if (!user || (user.role !== 'FOUNDER' && user.role !== 'ADMIN')) return
     let active = true
     void (async () => {
       try {
@@ -358,7 +356,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
           materialsBody,
         ] = await Promise.all([
           readBody<{ questions?: AdminQuestion[]; message?: unknown }>(questionsResponse),
-          readBody<{ users?: AdminAccount[]; primaryFounderId?: string | null; message?: unknown }>(usersResponse),
+          readBody<{ users?: AdminAccount[]; message?: unknown }>(usersResponse),
           readBody<{ entries?: AdminAuditEntry[]; message?: unknown }>(auditResponse),
           readBody<{ exams?: AdminExam[]; message?: unknown }>(examsResponse),
           readBody<{ messages?: AdminChatEntry[]; message?: unknown }>(chatResponse),
@@ -375,7 +373,6 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
         if (active) {
           setQuestions(questionBody.questions)
           setAccounts(userBody.users)
-          setCanAddFounders(userBody.primaryFounderId === user.id)
           setAuditEntries(auditBody.entries)
           setExams(examBody.exams)
           setChatEntries(chatBody.messages)
@@ -393,7 +390,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
   }, [user, ar, refreshVersion])
 
   useEffect(() => {
-    if (user?.role !== 'FOUNDER' || sectionKey !== 'accounts') return
+    if ((user?.role !== 'FOUNDER' && user?.role !== 'ADMIN') || sectionKey !== 'accounts') return
     let active = true
     let refreshing = false
     const refreshAccountPresence = async () => {
@@ -419,24 +416,35 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
     }
   }, [user?.id, user?.role, sectionKey, ar])
 
-  const promoteFounder = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const updateAccountRole = async (account: AdminAccount, role: AdminAccount['role']) => {
+    if (account.role === role) return
+    const roleLabel = role === 'FOUNDER' ? (ar ? 'مؤسس' : 'Founder')
+      : role === 'ADMIN' ? (ar ? 'أدمن' : 'Admin')
+        : (ar ? 'لاعب' : 'Player')
+    const confirmed = window.confirm(ar
+      ? `هل تريد تغيير رتبة ${account.displayName} إلى ${roleLabel}؟ سيتم تسجيل الخروج من جميع أجهزته.`
+      : `Change ${account.displayName}'s role to ${roleLabel}? This will sign them out of all devices.`)
+    if (!confirmed) return
     setError('')
     setNotice('')
+    setMutatingAccountId(account.id)
     try {
-      const response = await fetch('/api/admin/founders', {
+      const response = await fetch(`/api/admin/users/${encodeURIComponent(account.id)}/role`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ email: founderEmail }),
+        body: JSON.stringify({ role }),
       })
-      const body = await readBody<{ message?: unknown }>(response)
-      if (!response.ok) throw new Error(messageFrom(body, ar ? 'تعذّرت إضافة المؤسس.' : 'Could not add founder.'))
-      setFounderEmail('')
-      setNotice(ar ? 'تمت ترقية الحساب إلى مؤسس وتحديث القائمة.' : 'Account promoted; the account list was refreshed.')
-      setRefreshVersion((current) => current + 1)
+      const body = await readBody<{ role?: AdminAccount['role']; message?: unknown }>(response)
+      if (!response.ok || body.role !== role) {
+        throw new Error(messageFrom(body, ar ? 'تعذّر تغيير رتبة الحساب.' : 'Could not change account role.'))
+      }
+      setAccounts((current) => current.map((item) => item.id === account.id ? { ...item, role } : item))
+      setNotice(ar ? 'تم تغيير الرتبة وإبطال الجلسات السابقة.' : 'Role updated and previous sessions revoked.')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّرت إضافة المؤسس.' : 'Could not add founder.'))
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر تغيير رتبة الحساب.' : 'Could not change account role.'))
+    } finally {
+      setMutatingAccountId(null)
     }
   }
 
@@ -843,12 +851,12 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
     )
   }
 
-  if (user.role !== 'FOUNDER') {
+  if (user.role !== 'FOUNDER' && user.role !== 'ADMIN') {
     return (
       <section className="app-page">
         <div className="page-card access-card">
           <h1>{ar ? 'غير مصرح' : 'Access denied'}</h1>
-          <p>{ar ? 'إدارة بنك الأسئلة متاحة لحساب المؤسس فقط.' : 'Question-bank administration is restricted to the founder account.'}</p>
+          <p>{ar ? 'لوحة الإدارة متاحة للأدمن والمؤسس فقط.' : 'The admin console is restricted to admins and founders.'}</p>
         </div>
       </section>
     )
@@ -1037,20 +1045,6 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
         </section>
       </div>
       <div className="admin-account-management" style={{ display: sectionKey === 'accounts' ? 'grid' : 'none' }}>
-        <section className="page-card founder-management" id="admin-accounts">
-          <h2>{ar ? 'إضافة مؤسس' : 'Add a founder'}</h2>
-          <p>{canAddFounders
-            ? (ar ? 'رقِّ حسابًا موجودًا بعد أن ينشئ صاحبه حسابه بنفسه؛ لا تشارك كلمات المرور. المؤسس الأساسي وحده يضيف مؤسسين.' : 'Promote an existing account after its owner registers; never share passwords. Only the primary founder can add founders.')
-            : (ar ? 'إضافة مؤسسين جدد متاحة للمؤسس الأساسي فقط.' : 'Only the primary founder can add new founders.')}</p>
-          {canAddFounders && (
-            <form className="founder-form" onSubmit={(event) => void promoteFounder(event)}>
-              <label>{ar ? 'بريد الحساب المسجل' : 'Registered account email'}
-                <input type="email" required maxLength={254} value={founderEmail} onChange={(event) => setFounderEmail(event.target.value)} />
-              </label>
-              <button className="button button-outline" type="submit">{ar ? 'إضافة كمؤسس' : 'Promote to founder'}</button>
-            </form>
-          )}
-        </section>
         <section className="page-card admin-database-section">
           <div className="list-heading admin-accounts-heading">
             <div>
@@ -1104,7 +1098,31 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
                               ? (ar ? 'نشط الآن' : 'Online now')
                               : (ar ? 'غير متصل' : 'Offline')}
                         </span>
-                        <small className="admin-database-role">{account.role === 'FOUNDER' ? (ar ? 'مؤسس' : 'Founder') : (ar ? 'لاعب' : 'Player')}</small>
+                        <small className="admin-database-role">
+                          {account.role === 'FOUNDER'
+                            ? (ar ? 'مؤسس' : 'Founder')
+                            : account.role === 'ADMIN'
+                              ? (ar ? 'أدمن' : 'Admin')
+                              : (ar ? 'لاعب' : 'Player')}
+                        </small>
+                        {account.status === 'ACTIVE' && account.id !== user.id && !account.isPrimaryFounder && (
+                          <select
+                            className="admin-role-select"
+                            aria-label={ar ? `رتبة ${account.displayName}` : `${account.displayName} role`}
+                            value={account.role}
+                            disabled={mutatingAccountId === account.id}
+                            onChange={(event) => {
+                              const role = event.target.value
+                              if (role === 'PLAYER' || role === 'ADMIN' || role === 'FOUNDER') {
+                                void updateAccountRole(account, role)
+                              }
+                            }}
+                          >
+                            <option value="PLAYER">{ar ? 'لاعب' : 'Player'}</option>
+                            <option value="ADMIN">{ar ? 'أدمن' : 'Admin'}</option>
+                            <option value="FOUNDER">{ar ? 'مؤسس' : 'Founder'}</option>
+                          </select>
+                        )}
                       </td>
                       <td className="admin-database-number">{account.points.toLocaleString(ar ? 'ar-EG' : 'en-US')}</td>
                       <td>

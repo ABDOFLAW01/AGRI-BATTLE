@@ -13,7 +13,7 @@ type User = {
   id: string
   email: string
   displayName: string
-  role: 'PLAYER' | 'FOUNDER'
+  role: 'PLAYER' | 'ADMIN' | 'FOUNDER'
   createdAt: string
 }
 type Profile = User & {
@@ -548,7 +548,7 @@ function App() {
       path: '/admin',
       icon: '⚙',
       title: language === 'ar' ? 'لوحة الإدارة' : 'Admin dashboard',
-      description: language === 'ar' ? 'إدارة الحسابات والأسئلة والامتحانات والمواد والدردشة؛ للمؤسس فقط.' : 'Manage accounts, questions, exams, resources, and chat; founder access only.',
+      description: language === 'ar' ? 'إدارة الحسابات والأسئلة والامتحانات والمواد والدردشة؛ للأدمن والمؤسس.' : 'Manage accounts, questions, exams, resources, and chat; admin and founder access.',
       action: language === 'ar' ? 'افتح لوحة الإدارة' : 'Open admin',
     },
   ]
@@ -1003,7 +1003,7 @@ function App() {
           <a className={path === '/library' ? 'active' : ''} href="/library" onClick={(event) => { event.preventDefault(); navigate('/library') }}>{t.navLibrary}</a>
           <a className={path === '/chat' ? 'active' : ''} href="/chat" onClick={(event) => { event.preventDefault(); navigate('/chat') }}>{t.navChat}</a>
           <a className={path === '/assistant' ? 'active' : ''} href="/assistant" onClick={(event) => { event.preventDefault(); navigate('/assistant') }}>{t.navTutor}</a>
-          {user?.role === 'FOUNDER' && <a className={path.startsWith('/admin') ? 'active' : ''} href="/admin" onClick={(event) => { event.preventDefault(); navigate('/admin') }}>{t.navAdmin}</a>}
+          {(user?.role === 'FOUNDER' || user?.role === 'ADMIN') && <a className={path.startsWith('/admin') ? 'active' : ''} href="/admin" onClick={(event) => { event.preventDefault(); navigate('/admin') }}>{t.navAdmin}</a>}
         </nav>
 
         <div className="top-actions">
@@ -1283,7 +1283,7 @@ function App() {
                     ) : avatarOptions.find((option) => option.key === profile.avatarKey)?.icon ?? '🌿'}
                   </div>
                   <div>
-                    <span className="section-kicker">{profile.role === 'FOUNDER' ? t.founderAccount : t.playerRole}</span>
+                    <span className="section-kicker">{profile.role === 'FOUNDER' ? t.founderAccount : profile.role === 'ADMIN' ? (language === 'ar' ? 'أدمن' : 'Admin') : t.playerRole}</span>
                     <h2>{profile.displayName}</h2>
                     <small>{profile.email}</small>
                   </div>

@@ -39,6 +39,7 @@ interface ProfileRow {
   avatar_key: string
   avatar_file_name: string | null
   role: 'PLAYER' | 'FOUNDER'
+  is_admin: boolean | number
   created_at: string
 }
 
@@ -86,7 +87,7 @@ export class ProfileController {
     const user = await this.requireUser(cookieHeader)
     const profile = await this.database.db.prepare(`
       SELECT id, email, display_name, phone_number, bio, avatar_key,
-        avatar_file_name, role, created_at
+        avatar_file_name, role, is_admin, created_at
       FROM users WHERE id = ?
     `).get(user.id) as ProfileRow | undefined
     if (!profile) throw new NotFoundException('الحساب غير موجود.')
@@ -105,7 +106,11 @@ export class ProfileController {
         avatarUrl: profile.avatar_file_name
           ? `/api/profile/avatar?v=${encodeURIComponent(profile.avatar_file_name)}`
           : null,
-        role: profile.role,
+        role: profile.role === 'FOUNDER'
+          ? 'FOUNDER'
+          : profile.is_admin
+            ? 'ADMIN'
+            : 'PLAYER',
         isPrimaryFounder: primaryFounder?.value === profile.id,
         createdAt: profile.created_at,
       },

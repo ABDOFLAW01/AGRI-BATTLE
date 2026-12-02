@@ -35,6 +35,7 @@ interface UserRow {
   display_name: string
   password_hash: string
   role: 'PLAYER' | 'FOUNDER'
+  is_admin: boolean | number
   created_at: string
 }
 
@@ -56,7 +57,7 @@ function toAuthUser(row: UserRow): AuthUser {
     id: row.id,
     email: row.email,
     displayName: row.display_name,
-    role: row.role,
+    role: row.role === 'FOUNDER' ? 'FOUNDER' : row.is_admin ? 'ADMIN' : 'PLAYER',
     createdAt: row.created_at,
   }
 }
@@ -113,7 +114,7 @@ export class AuthService {
     this.enforceRateLimit(`login:${clientIp}`, 60, 15 * 60 * 1000)
     const email = normalizeEmail(emailInput)
     const row = await this.database.db.prepare(`
-      SELECT id, email, display_name, password_hash, role, created_at
+      SELECT id, email, display_name, password_hash, role, is_admin, created_at
       FROM users WHERE email = ? AND account_status = 'ACTIVE'
     `).get(email) as UserRow | undefined
 
@@ -201,7 +202,7 @@ export class AuthService {
     this.enforceGoogleLoginRateLimit(clientIp)
     const email = normalizeEmail(emailInput)
     const existing = await this.database.db.prepare(`
-      SELECT id, email, display_name, password_hash, role, created_at, account_status
+      SELECT id, email, display_name, password_hash, role, is_admin, created_at, account_status
       FROM users WHERE email = ?
     `).get(email) as (UserRow & { account_status: string }) | undefined
     if (existing) {
@@ -258,7 +259,7 @@ export class AuthService {
           throw new BadRequestException('انتهت صلاحية تسجيل Google. ابدأ تسجيل الدخول مرة أخرى.')
         }
         const existing = await this.database.db.prepare(`
-          SELECT id, email, display_name, password_hash, role, created_at, account_status
+          SELECT id, email, display_name, password_hash, role, is_admin, created_at, account_status
           FROM users WHERE email = ?
         `).get(currentPending.email) as (UserRow & { account_status: string }) | undefined
         if (existing) {
@@ -300,7 +301,7 @@ export class AuthService {
     const tokenHash = this.hashToken(token)
     const now = new Date().toISOString()
     const row = await this.database.db.prepare(`
-      SELECT u.id, u.email, u.display_name, u.password_hash, u.role, u.created_at
+      SELECT u.id, u.email, u.display_name, u.password_hash, u.role, u.is_admin, u.created_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ? AND u.account_status = 'ACTIVE'
@@ -424,7 +425,7 @@ export class AuthService {
 
   async getPublicSummary() {
     const userCount = await this.database.db.prepare(
-      "SELECT COUNT(*) AS count FROM users WHERE role = 'PLAYER' AND account_status = 'ACTIVE'",
+      "SELECT COUNT(*) AS count FROM users WHERE role = 'PLAYER' AND is_admin = FALSE AND account_status = 'ACTIVE'",
     ).get() as { count: number }
     const founder = await this.database.db.prepare(`
       SELECT u.display_name
@@ -464,7 +465,7 @@ export class AuthService {
 
   private async getUserById(id: string): Promise<AuthUser> {
     const row = await this.database.db.prepare(`
-      SELECT id, email, display_name, password_hash, role, created_at
+      SELECT id, email, display_name, password_hash, role, is_admin, created_at
       FROM users WHERE id = ?
     `).get(id) as UserRow | undefined
     if (!row) throw new Error('Registered account could not be loaded.')

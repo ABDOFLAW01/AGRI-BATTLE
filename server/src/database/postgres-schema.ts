@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   avatar_file_name TEXT,
   avatar_data BYTEA,
   role TEXT NOT NULL DEFAULT 'PLAYER' CHECK (role IN ('PLAYER', 'FOUNDER')),
+  is_admin BOOLEAN NOT NULL DEFAULT FALSE,
   points INTEGER NOT NULL DEFAULT 0,
   target_points INTEGER NOT NULL DEFAULT 0 CHECK (target_points >= 0),
   wins INTEGER NOT NULL DEFAULT 0,
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
   deletion_reason TEXT,
   created_at TEXT NOT NULL
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_nocase_idx ON users (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS users_display_name_nocase_idx ON users (lower(display_name));
 CREATE UNIQUE INDEX IF NOT EXISTS users_phone_number_idx ON users (phone_number) WHERE phone_number IS NOT NULL;

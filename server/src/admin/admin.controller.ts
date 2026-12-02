@@ -33,6 +33,7 @@ import {
   CreateMaterialDto,
   RemoveAccountDto,
   UpdateAdminUserDto,
+  UpdateAdminUserRoleDto,
   UpdateExamStatusDto,
 } from './admin.dto.js'
 
@@ -64,21 +65,21 @@ export class AdminController {
 
   @Get('users')
   async listUsers(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     const now = new Date().toISOString()
     const activeSince = new Date(Date.now() - ONLINE_WINDOW_MS).toISOString()
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     const users = await this.database.db.prepare(`
-      SELECT id, email, display_name, role, points, target_points, wins, losses,
+      SELECT id, email, display_name, role, is_admin, points, target_points, wins, losses,
         account_status, created_at, deleted_at, deletion_reason,
         EXISTS (
           SELECT 1 FROM sessions s
           WHERE s.user_id = users.id AND s.expires_at > ? AND s.last_seen_at >= ?
         ) AS is_online
       FROM users
-      ORDER BY CASE WHEN role = 'FOUNDER' THEN 0 ELSE 1 END, created_at DESC
+      ORDER BY CASE WHEN role = 'FOUNDER' THEN 0 WHEN is_admin = TRUE THEN 1 ELSE 2 END, created_at DESC
     `).all(now, activeSince)
     const notes = await this.database.db.prepare(`
       SELECT n.id, n.user_id, n.note, n.created_at, author.display_name AS author_name
@@ -103,7 +104,11 @@ export class AdminController {
       id: String(row.id),
       email: String(row.email),
       displayName: String(row.display_name),
-      role: row.role === 'FOUNDER' ? 'FOUNDER' as const : 'PLAYER' as const,
+      role: row.role === 'FOUNDER'
+        ? 'FOUNDER' as const
+        : row.is_admin
+          ? 'ADMIN' as const
+          : 'PLAYER' as const,
       points: Number(row.points),
       targetPoints: Number(row.target_points),
       wins: Number(row.wins),
@@ -129,7 +134,7 @@ export class AdminController {
       transform: true,
     })) body: UpdateAdminUserDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const updated = await this.database.db.prepare(`
       UPDATE users SET target_points = ?
       WHERE id = ? AND account_status = 'ACTIVE'
@@ -148,12 +153,80 @@ export class AdminController {
     return { success: true, targetPoints: body.targetPoints }
   }
 
+  @Patch('users/:id/role')
+  async updateAccountRole(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: UpdateAdminUserRoleDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: UpdateAdminUserRoleDto,
+  ) {
+    const actor = await this.requireAdmin(cookieHeader)
+    if (targetId === actor.id) {
+      throw new ForbiddenException('لا يمكنك تغيير رتبة حسابك من هذه الشاشة.')
+    }
+
+    const primaryFounder = await this.database.db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
+    ).get() as { value: string } | undefined
+    if (primaryFounder?.value === targetId) {
+      throw new ForbiddenException('لا يمكن تغيير رتبة المؤسس الأساسي.')
+    }
+
+    const target = await this.database.db.prepare(`
+      SELECT id, role, is_admin, account_status FROM users WHERE id = ?
+    `).get(targetId) as {
+      id: string
+      role: 'PLAYER' | 'FOUNDER'
+      is_admin: boolean | number
+      account_status: string
+    } | undefined
+    if (!target || target.account_status !== 'ACTIVE') {
+      throw new NotFoundException('الحساب النشط غير موجود.')
+    }
+    const currentRole = target.role === 'FOUNDER'
+      ? 'FOUNDER'
+      : target.is_admin
+        ? 'ADMIN'
+        : 'PLAYER'
+    if (currentRole === body.role) return { success: true, role: currentRole }
+
+    const rawRole = body.role === 'FOUNDER' ? 'FOUNDER' : 'PLAYER'
+    const isAdmin = body.role === 'ADMIN' ? 1 : 0
+    const createdAt = new Date().toISOString()
+    await this.database.db.transaction(async () => {
+      const updated = await this.database.db.prepare(`
+        UPDATE users SET role = ?, is_admin = CASE WHEN ? = 1 THEN TRUE ELSE FALSE END
+        WHERE id = ? AND account_status = 'ACTIVE'
+          AND id != COALESCE((SELECT value FROM system_settings WHERE key = 'founder_user_id'), '')
+      `).run(rawRole, isAdmin, targetId)
+      if (updated.changes !== 1) {
+        throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      }
+      await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
+      await this.database.db.prepare(`
+        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+        VALUES (?, ?, ?, 'ACCOUNT_ROLE_UPDATED', ?, ?)
+      `).run(
+        randomUUID(),
+        actor.id,
+        targetId,
+        `Role changed from ${currentRole} to ${body.role}`,
+        createdAt,
+      )
+    })
+    return { success: true, role: body.role }
+  }
+
   @Patch('users/:id/restore')
   async restoreAccount(
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const target = await this.database.db.prepare(`
       SELECT id, account_status FROM users WHERE id = ?
     `).get(targetId) as { id: string; account_status: string } | undefined
@@ -186,7 +259,7 @@ export class AdminController {
       transform: true,
     })) body: AddUserNoteDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const target = await this.database.db.prepare('SELECT id FROM users WHERE id = ?').get(targetId)
     if (!target) throw new NotFoundException('الحساب غير موجود.')
     const id = randomUUID()
@@ -205,7 +278,7 @@ export class AdminController {
 
   @Get('chat/messages')
   async listChatMessages(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     const messages = (await this.database.db.prepare(`
       SELECT m.id, m.sender_id, sender.display_name AS sender_name, sender.email,
         m.content, m.created_at, m.deleted_at, m.deletion_reason
@@ -229,7 +302,7 @@ export class AdminController {
 
   @Get('ai-interactions')
   async listAiInteractions(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     const interactions = (await this.database.db.prepare(`
       SELECT i.id, i.question, i.response, i.mode, i.created_at,
         u.display_name AS user_name, u.email AS user_email
@@ -251,7 +324,7 @@ export class AdminController {
 
   @Get('exams')
   async listExams(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     const exams = (await this.database.db.prepare(`
       SELECT e.id, e.title, e.subject, e.description, e.time_limit_seconds,
         e.status, e.created_at, e.updated_at, COUNT(q.id) AS question_count
@@ -283,7 +356,7 @@ export class AdminController {
       transform: true,
     })) body: CreateExamDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const id = randomUUID()
     const createdAt = new Date().toISOString()
     await this.database.db.prepare(`
@@ -314,7 +387,7 @@ export class AdminController {
       transform: true,
     })) body: UpdateExamStatusDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     if (body.status === 'PUBLISHED') {
       const questionCount = await this.database.db.prepare(
         'SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?',
@@ -337,7 +410,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') examId: string,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const exam = await this.database.db.prepare('SELECT title FROM exams WHERE id = ?').get(examId) as { title: string } | undefined
     if (!exam) throw new NotFoundException('الامتحان غير موجود.')
     const linkedQuestions = await this.database.db.prepare('SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?')
@@ -352,7 +425,7 @@ export class AdminController {
 
   @Get('materials')
   async listMaterials(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     return { materials: await this.loadMaterials() }
   }
 
@@ -366,7 +439,7 @@ export class AdminController {
       transform: true,
     })) body: CreateMaterialDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const id = randomUUID()
     const createdAt = new Date().toISOString()
     await this.database.db.prepare(`
@@ -416,7 +489,7 @@ export class AdminController {
     @UploadedFile() file: { filename: string; mimetype: string; size: number; path: string } | undefined,
   ) {
     try {
-      const actor = await this.requireFounder(cookieHeader)
+      const actor = await this.requireAdmin(cookieHeader)
       if (!file) throw new BadRequestException('اختر ملف PDF أو صورة أو فيديو مدعومًا.')
       const material = await this.database.db.prepare(`
         SELECT title, content_type, file_name FROM learning_materials WHERE id = ?
@@ -451,7 +524,7 @@ export class AdminController {
     @Param('id') materialId: string,
     @Body('published') published: boolean,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     if (typeof published !== 'boolean') throw new ConflictException('قيمة النشر غير صالحة.')
     const updatedAt = new Date().toISOString()
     const updated = await this.database.db.prepare(`
@@ -467,7 +540,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') materialId: string,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const material = await this.database.db.prepare(`
       SELECT title, file_name FROM learning_materials WHERE id = ?
     `).get(materialId) as { title: string; file_name: string | null } | undefined
@@ -504,7 +577,7 @@ export class AdminController {
 
     const createdAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
-      const promoted = await this.database.db.prepare("UPDATE users SET role = 'FOUNDER' WHERE id = ? AND account_status = 'ACTIVE' AND role = 'PLAYER'")
+      const promoted = await this.database.db.prepare("UPDATE users SET role = 'FOUNDER', is_admin = FALSE WHERE id = ? AND account_status = 'ACTIVE' AND role = 'PLAYER'")
         .run(target.id)
       if (promoted.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
       await this.database.db.prepare(`
@@ -526,7 +599,7 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
@@ -570,7 +643,7 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
@@ -612,7 +685,7 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const removedAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
       const result = await this.database.db.prepare(`
@@ -630,7 +703,7 @@ export class AdminController {
 
   @Get('audit')
   async listAudit(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     const entries = (await this.database.db.prepare(`
       SELECT a.id, a.action, a.reason, a.created_at,
         actor.display_name AS actor_name, target.display_name AS target_name
@@ -691,19 +764,21 @@ export class AdminController {
     }
   }
 
-  private async requireFounder(cookieHeader: string | undefined) {
+  private async requireAdmin(cookieHeader: string | undefined) {
     const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
     if (!user) throw new UnauthorizedException('سجّل الدخول أولًا.')
-    if (user.role !== 'FOUNDER') throw new ForbiddenException('هذه العملية متاحة للمؤسسين فقط.')
+    if (user.role !== 'FOUNDER' && user.role !== 'ADMIN') {
+      throw new ForbiddenException('هذه العملية متاحة للإدارة فقط.')
+    }
     return user
   }
 
   private async requirePrimaryFounder(cookieHeader: string | undefined) {
-    const user = await this.requireFounder(cookieHeader)
+    const user = await this.requireAdmin(cookieHeader)
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
-    if (primaryFounder?.value !== user.id) {
+    if (user.role !== 'FOUNDER' || primaryFounder?.value !== user.id) {
       throw new ForbiddenException('إضافة مؤسسين جدد متاحة للمؤسس الأساسي فقط.')
     }
     return user

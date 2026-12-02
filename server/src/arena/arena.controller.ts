@@ -98,7 +98,7 @@ export class ArenaController {
 
   @Get('api/admin/questions')
   async listQuestions(@Headers('cookie') cookieHeader?: string) {
-    await this.requireFounder(cookieHeader)
+    await this.requireAdmin(cookieHeader)
     const rows = mapQuestionRows(await this.database.db.prepare(`
       SELECT id, exam_id, prompt, subject, difficulty, choices_json, correct_index, created_at
       FROM questions ORDER BY created_at DESC
@@ -116,7 +116,7 @@ export class ArenaController {
       transform: true,
     })) body: CreateQuestionDto,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const choices = body.choices.map((choice) => choice.trim())
     if (choices.some((choice) => choice.length === 0 || choice.length > 240)) {
       throw new BadRequestException('يجب أن يكون لكل اختيار نص صالح لا يتجاوز 240 حرفًا.')
@@ -148,7 +148,7 @@ export class ArenaController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') id: string,
   ) {
-    const actor = await this.requireFounder(cookieHeader)
+    const actor = await this.requireAdmin(cookieHeader)
     const recordedAnswers = await this.database.db.prepare(`
       SELECT
         (SELECT COUNT(*) FROM quiz_answers WHERE question_id = ?)
@@ -408,7 +408,7 @@ export class ArenaController {
     const rows = await this.database.db.prepare(`
       SELECT id, display_name, points, wins, losses
       FROM users
-      WHERE role = 'PLAYER' AND points > 0
+      WHERE role = 'PLAYER' AND is_admin = FALSE AND points > 0
       ORDER BY points DESC, wins DESC, created_at ASC
       LIMIT 50
     `).all() as Array<{ id: string; display_name: string; points: number; wins: number; losses: number }>
@@ -510,10 +510,10 @@ export class ArenaController {
     `).run(JSON.parse(match.question_ids_json).length, winnerId, new Date().toISOString(), match.id)
   }
 
-  private async requireFounder(cookieHeader: string | undefined) {
+  private async requireAdmin(cookieHeader: string | undefined) {
     const user = await this.requireUser(cookieHeader)
-    if (user.role !== 'FOUNDER') {
-      throw new UnauthorizedException('هذه الصفحة متاحة للمؤسس فقط.')
+    if (user.role !== 'FOUNDER' && user.role !== 'ADMIN') {
+      throw new UnauthorizedException('هذه الصفحة متاحة للإدارة فقط.')
     }
     return user
   }

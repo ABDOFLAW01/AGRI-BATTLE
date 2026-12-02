@@ -3791,6 +3791,24 @@
   margin-top: 5px;
 }
 
+.admin-role-select {
+  display: block;
+  width: 100%;
+  min-width: 88px;
+  margin-top: 7px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--white);
+  font: inherit;
+  font-size: calc(11px * var(--ui-zoom, 1));
+}
+
+.admin-role-select:disabled {
+  opacity: 0.6;
+}
+
 .admin-database-number {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

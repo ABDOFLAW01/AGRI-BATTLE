@@ -98,6 +98,6 @@ export interface AuthUser {
   id: string
   email: string
   displayName: string
-  role: 'PLAYER' | 'FOUNDER'
+  role: 'PLAYER' | 'ADMIN' | 'FOUNDER'
   createdAt: string
 }

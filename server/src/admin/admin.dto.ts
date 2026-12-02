@@ -33,6 +33,11 @@ export class UpdateAdminUserDto {
   targetPoints!: number
 }
 
+export class UpdateAdminUserRoleDto {
+  @IsIn(['PLAYER', 'ADMIN', 'FOUNDER'])
+  role!: 'PLAYER' | 'ADMIN' | 'FOUNDER'
+}
+
 export class AddUserNoteDto {
   @IsString()
   @MinLength(2)

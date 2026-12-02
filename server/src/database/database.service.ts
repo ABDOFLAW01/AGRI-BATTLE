@@ -64,6 +64,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         avatar_data BLOB,
         role TEXT NOT NULL DEFAULT 'PLAYER'
           CHECK (role IN ('PLAYER', 'FOUNDER')),
+        is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
         points INTEGER NOT NULL DEFAULT 0,
         target_points INTEGER NOT NULL DEFAULT 0 CHECK (target_points >= 0),
         wins INTEGER NOT NULL DEFAULT 0,
@@ -295,6 +296,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
     if (!userColumns.some((column) => column.name === 'deletion_reason')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN deletion_reason TEXT')
+    }
+    if (!userColumns.some((column) => column.name === 'is_admin')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))')
     }
 
     const questionColumns = sqliteDb.prepare('PRAGMA table_info(questions)')
