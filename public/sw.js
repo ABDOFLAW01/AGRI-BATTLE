@@ -3,9 +3,18 @@ const APP_SHELL = ['/', '/manifest.webmanifest', '/app-icon-192.png', '/app-icon
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting()),
+    (async () => {
+      const cache = await caches.open(CACHE_NAME)
+      await cache.addAll(APP_SHELL)
+      const shell = await cache.match('/')
+      if (!shell) throw new Error('The AGRI BATTLE app shell could not be cached.')
+      const html = await shell.text()
+      const assets = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)]
+        .map((match) => match[1])
+      if (assets.length === 0) throw new Error('The AGRI BATTLE app assets could not be found.')
+      await cache.addAll(assets)
+      await self.skipWaiting()
+    })(),
   )
 })
 
