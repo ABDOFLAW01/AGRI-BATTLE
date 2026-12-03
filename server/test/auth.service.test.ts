@@ -99,3 +99,28 @@ test('accounts survive closing and reopening the database', async () => {
   const loggedIn = await auth.login('player@example.test', 'a-strong-test-password')
   assert.equal(loggedIn.user.displayName, 'Player One')
 })
+
+test('repairs the primary founder credentials and revokes existing sessions', async () => {
+  const previousSession = await auth.login('founder@example.test', 'founder-test-password')
+  await assert.rejects(
+    auth.repairPrimaryFounderCredentials('player@example.test', 'new-founder-password'),
+    /هذا البريد مستخدم بالفعل في حساب آخر/,
+  )
+
+  const unchangedFounder = await auth.login('founder@example.test', 'founder-test-password')
+  assert.equal(unchangedFounder.user.role, 'FOUNDER')
+
+  const repaired = await auth.repairPrimaryFounderCredentials(
+    'Founder.Corrected@example.test',
+    'a-new-founder-password',
+  )
+  assert.equal(repaired.email, 'founder.corrected@example.test')
+  assert.equal(await auth.getUserForSession(previousSession.token), null)
+  await assert.rejects(
+    auth.login('founder@example.test', 'founder-test-password'),
+    /البريد الإلكتروني أو كلمة المرور غير صحيحة/,
+  )
+
+  const newSession = await auth.login('founder.corrected@example.test', 'a-new-founder-password')
+  assert.equal(newSession.user.role, 'FOUNDER')
+})

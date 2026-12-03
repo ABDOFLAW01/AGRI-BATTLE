@@ -7,6 +7,7 @@ import {
   Injectable,
   ServiceUnavailableException,
   UnauthorizedException,
+  NotFoundException,
 } from '@nestjs/common'
 import {
   createHash,
@@ -16,6 +17,7 @@ import {
   scrypt,
   timingSafeEqual,
 } from 'node:crypto'
+import { isEmail } from 'class-validator'
 import { DatabaseService } from '../database/database.service.js'
 import type {
   AuthUser,
@@ -421,6 +423,52 @@ export class AuthService {
       user: await this.getUserById(id),
       token,
     }
+  }
+
+  async repairPrimaryFounderCredentials(emailInput: string, password: string) {
+    const email = normalizeEmail(emailInput)
+    if (!isEmail(email)) throw new BadRequestException('أدخل بريدًا إلكترونيًا صالحًا.')
+    if (password.length < 10 || password.length > 128) {
+      throw new BadRequestException('يجب أن تكون كلمة المرور بين 10 و128 حرفًا.')
+    }
+
+    const primaryFounder = await this.database.db.prepare(`
+      SELECT u.id
+      FROM users u
+      JOIN system_settings s ON s.key = 'founder_user_id' AND s.value = u.id
+      WHERE u.role = 'FOUNDER' AND u.account_status = 'ACTIVE'
+    `).get() as { id: string } | undefined
+    if (!primaryFounder) throw new NotFoundException('حساب المؤسس الأساسي النشط غير موجود.')
+
+    const passwordHash = await this.hashPassword(password)
+    const createdAt = new Date().toISOString()
+    try {
+      await this.database.db.transaction(async () => {
+        const updated = await this.database.db.prepare(`
+          UPDATE users SET email = ?, password_hash = ?
+          WHERE id = ? AND role = 'FOUNDER' AND account_status = 'ACTIVE'
+        `).run(email, passwordHash, primaryFounder.id)
+        if (updated.changes !== 1) {
+          throw new ConflictException('تغيرت حالة حساب المؤسس. أعد المحاولة.')
+        }
+        await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?')
+          .run(primaryFounder.id)
+        await this.database.db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?')
+          .run(primaryFounder.id)
+        await this.database.db.prepare(`
+          INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
+          VALUES (?, ?, ?, 'FOUNDER_CREDENTIALS_RESET', 'Primary founder credentials repaired from the local CLI.', ?)
+        `).run(randomUUID(), primaryFounder.id, primaryFounder.id, createdAt)
+      })
+    } catch (error) {
+      if (error instanceof ConflictException) throw error
+      if (this.isUniqueViolation(error)) {
+        throw new ConflictException('هذا البريد مستخدم بالفعل في حساب آخر.')
+      }
+      throw error
+    }
+
+    return this.getUserById(primaryFounder.id)
   }
 
   async getPublicSummary() {

@@ -12,6 +12,7 @@
     "dev:api": "tsx watch --tsconfig tsconfig.server.json server/src/main.ts",
     "start:api": "tsx --tsconfig tsconfig.server.json server/src/main.ts",
     "founder:setup": "tsx --tsconfig tsconfig.server.json server/src/scripts/create-founder.ts",
+    "founder:repair": "tsx --tsconfig tsconfig.server.json server/src/scripts/repair-founder.ts",
     "build": "tsc -b && tsc --noEmit --project tsconfig.server.json && tsc --noEmit --project tsconfig.api.json && vite build",
     "lint": "oxlint",
     "test:api": "tsx --tsconfig tsconfig.server.json --test server/test/database-adapter.test.ts server/test/auth.service.test.ts server/test/auth.http.test.ts server/test/arena.http.test.ts server/test/admin-chat.http.test.ts server/test/admin-roles.http.test.ts server/test/vercel-function.test.ts",
