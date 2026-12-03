@@ -20,6 +20,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
@@ -54,8 +56,11 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - name: Install Linux package builder
+        if: matrix.platform == 'linux'
+        run: sudo gem install fpm --no-document
       - name: Package desktop app
-        run: npm run package:desktop -- ${{ matrix.target }} --x64
+        run: npm run package:desktop -- --publish never ${{ matrix.target }} --x64
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
@@ -76,6 +81,7 @@ jobs:
       - name: Publish installers and APK
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           name: AGRI BATTLE ${{ github.ref_name }}
           body: |
             Download the file for your device:

@@ -2,7 +2,10 @@
   "name": "agri-battle-desktop",
   "version": "1.0.0",
   "description": "Installable AGRI BATTLE desktop client",
-  "author": "AGRI BATTLE",
+  "author": {
+    "name": "AGRI BATTLE",
+    "email": "ABDOFLAW01@users.noreply.github.com"
+  },
   "private": true,
   "main": "main.cjs"
 }
