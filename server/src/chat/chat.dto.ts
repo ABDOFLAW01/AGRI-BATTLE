@@ -1,8 +1,14 @@
-import { IsString, MaxLength, MinLength } from 'class-validator'
+import { IsOptional, IsString, MaxLength } from 'class-validator'
 
 export class SendChatMessageDto {
+  @IsOptional()
   @IsString()
-  @MinLength(1)
+  @MaxLength(2000)
+  content?: string
+}
+
+export class EditChatMessageDto {
+  @IsString()
   @MaxLength(2000)
   content!: string
 }

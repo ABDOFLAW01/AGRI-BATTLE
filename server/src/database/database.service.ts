@@ -191,6 +191,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         sender_id TEXT NOT NULL REFERENCES users(id),
         content TEXT NOT NULL,
         created_at TEXT NOT NULL,
+        attachment_data BLOB,
+        attachment_type TEXT,
+        attachment_name TEXT,
+        attachment_kind TEXT,
+        edited_at TEXT,
         deleted_at TEXT,
         deleted_by TEXT REFERENCES users(id),
         deletion_reason TEXT
@@ -316,6 +321,23 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       .all() as Array<{ name: string }>
     if (!materialColumns.some((column) => column.name === 'file_data')) {
       sqliteDb.exec('ALTER TABLE learning_materials ADD COLUMN file_data BLOB')
+    }
+    const chatColumns = sqliteDb.prepare('PRAGMA table_info(chat_messages)')
+      .all() as Array<{ name: string }>
+    if (!chatColumns.some((column) => column.name === 'attachment_data')) {
+      sqliteDb.exec('ALTER TABLE chat_messages ADD COLUMN attachment_data BLOB')
+    }
+    if (!chatColumns.some((column) => column.name === 'attachment_type')) {
+      sqliteDb.exec('ALTER TABLE chat_messages ADD COLUMN attachment_type TEXT')
+    }
+    if (!chatColumns.some((column) => column.name === 'attachment_name')) {
+      sqliteDb.exec('ALTER TABLE chat_messages ADD COLUMN attachment_name TEXT')
+    }
+    if (!chatColumns.some((column) => column.name === 'attachment_kind')) {
+      sqliteDb.exec('ALTER TABLE chat_messages ADD COLUMN attachment_kind TEXT')
+    }
+    if (!chatColumns.some((column) => column.name === 'edited_at')) {
+      sqliteDb.exec('ALTER TABLE chat_messages ADD COLUMN edited_at TEXT')
     }
     sqliteDb.exec(`
       CREATE INDEX IF NOT EXISTS sessions_presence_idx

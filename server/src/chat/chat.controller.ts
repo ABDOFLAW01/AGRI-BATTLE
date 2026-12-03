@@ -1,20 +1,88 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
+  Header,
   HttpException,
   HttpStatus,
   Inject,
+  NotFoundException,
+  Param,
+  Patch,
   Post,
+  StreamableFile,
   UnauthorizedException,
+  UploadedFile,
+  UseInterceptors,
   ValidationPipe,
 } from '@nestjs/common'
+import { FileInterceptor } from '@nestjs/platform-express'
+import { memoryStorage } from 'multer'
 import { randomUUID } from 'node:crypto'
 import { AuthService } from '../auth/auth.service.js'
 import { getSessionToken } from '../auth/session-cookie.js'
 import { DatabaseService } from '../database/database.service.js'
-import { SendChatMessageDto } from './chat.dto.js'
+import { EditChatMessageDto, SendChatMessageDto } from './chat.dto.js'
+
+const MAX_ATTACHMENT_SIZE = 2 * 1024 * 1024
+type ChatAttachmentKind = 'image' | 'audio'
+type UploadedChatFile = {
+  buffer: Buffer
+  mimetype: string
+  originalname: string
+}
+
+function normalizedMimeType(mimeType: string) {
+  return mimeType.split(';', 1)[0].trim().toLowerCase()
+}
+
+function attachmentKindFor(mimeType: string): ChatAttachmentKind | null {
+  const normalized = normalizedMimeType(mimeType)
+  if (['image/jpeg', 'image/png', 'image/webp'].includes(normalized)) return 'image'
+  if (['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-wav'].includes(normalized)) {
+    return 'audio'
+  }
+  return null
+}
+
+function hasExpectedSignature(mimeType: string, data: Buffer) {
+  const mime = normalizedMimeType(mimeType)
+  if (mime === 'image/jpeg') return data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
+  if (mime === 'image/png') return data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  if (mime === 'image/webp') return data.length >= 12 && data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP'
+  if (mime === 'audio/webm') return data.length >= 4 && data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
+  if (mime === 'audio/ogg') return data.length >= 4 && data.toString('ascii', 0, 4) === 'OggS'
+  if (mime === 'audio/mp4') return data.length >= 12 && data.toString('ascii', 4, 8) === 'ftyp'
+  if (mime === 'audio/mpeg') {
+    return data.length >= 3 && (
+      data.toString('ascii', 0, 3) === 'ID3'
+      || (data[0] === 0xff && (data[1] & 0xe0) === 0xe0)
+    )
+  }
+  if (mime === 'audio/wav' || mime === 'audio/x-wav') {
+    return data.length >= 12 && data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WAVE'
+  }
+  return false
+}
+
+function attachmentFromRow(id: string, row: Record<string, unknown>, deleted: boolean) {
+  if (deleted || typeof row.attachment_type !== 'string' || typeof row.attachment_kind !== 'string') return null
+  if (row.attachment_kind !== 'image' && row.attachment_kind !== 'audio') return null
+  return {
+    url: `/api/chat/messages/${encodeURIComponent(id)}/media`,
+    name: typeof row.attachment_name === 'string' ? row.attachment_name : 'attachment',
+    mimeType: row.attachment_type,
+    kind: row.attachment_kind,
+  }
+}
+
+function asBuffer(data: unknown): Buffer | null {
+  if (Buffer.isBuffer(data)) return data
+  if (data instanceof Uint8Array) return Buffer.from(data)
+  return null
+}
 
 @Controller('api/chat')
 export class ChatController {
@@ -31,23 +99,43 @@ export class ChatController {
   async listMessages(@Headers('cookie') cookieHeader?: string) {
     await this.requireUser(cookieHeader)
     const messages = (await this.database.db.prepare(`
-      SELECT m.id, m.sender_id, u.display_name, m.content, m.created_at, m.deleted_at
+      SELECT m.id, m.sender_id, u.display_name, m.content, m.created_at,
+        m.deleted_at, m.deleted_by, m.attachment_type, m.attachment_name, m.attachment_kind, m.edited_at
       FROM chat_messages m
       JOIN users u ON u.id = m.sender_id
       ORDER BY m.created_at DESC
       LIMIT 50
-    `).all()).reverse().map((row) => ({
-      id: String(row.id),
-      senderId: String(row.sender_id),
-      senderName: String(row.display_name),
-      content: row.deleted_at === null ? String(row.content) : '',
-      createdAt: String(row.created_at),
-      deleted: row.deleted_at !== null,
-    }))
+    `).all()).reverse().map((row) => {
+      const message = row as Record<string, unknown>
+      const id = String(message.id)
+      const deleted = message.deleted_at !== null
+      return {
+        id,
+        senderId: String(message.sender_id),
+        senderName: String(message.display_name),
+        content: deleted ? '' : String(message.content),
+        createdAt: String(message.created_at),
+        deleted,
+        deletedBySender: deleted && message.deleted_by === message.sender_id,
+        attachment: attachmentFromRow(id, message, deleted),
+        editedAt: deleted || message.edited_at === null ? null : String(message.edited_at),
+      }
+    })
     return { messages }
   }
 
   @Post('messages')
+  @UseInterceptors(FileInterceptor('file', {
+    storage: memoryStorage(),
+    limits: { fileSize: MAX_ATTACHMENT_SIZE, files: 1 },
+    fileFilter: (_request, file, callback) => {
+      if (!attachmentKindFor(file.mimetype)) {
+        callback(new HttpException('نوع المرفق غير مدعوم.', HttpStatus.BAD_REQUEST), false)
+        return
+      }
+      callback(null, true)
+    },
+  }))
   async sendMessage(
     @Headers('cookie') cookieHeader: string | undefined,
     @Body(new ValidationPipe({
@@ -56,27 +144,132 @@ export class ChatController {
       forbidNonWhitelisted: true,
       transform: true,
     })) body: SendChatMessageDto,
+    @UploadedFile() file?: UploadedChatFile,
   ) {
     const user = await this.requireUser(cookieHeader)
     this.enforceRateLimit(user.id)
-    const content = body.content.trim()
-    if (!content) throw new HttpException('لا يمكن إرسال رسالة فارغة.', HttpStatus.BAD_REQUEST)
+    const content = body.content?.trim() ?? ''
+    const kind = file ? attachmentKindFor(file.mimetype) : null
+    if (file && (!kind || !hasExpectedSignature(file.mimetype, file.buffer))) {
+      throw new HttpException('محتوى المرفق لا يطابق نوعه.', HttpStatus.BAD_REQUEST)
+    }
+    if (!content && !file) throw new HttpException('لا يمكن إرسال رسالة فارغة.', HttpStatus.BAD_REQUEST)
     const id = randomUUID()
     const createdAt = new Date().toISOString()
+    const attachmentName = file
+      ? file.originalname
+        .replace(/[\\/]/g, '_')
+        .split('')
+        .filter((character) => {
+          const code = character.charCodeAt(0)
+          return code >= 0x20 && code !== 0x7f
+        })
+        .join('')
+        .slice(0, 120) || 'attachment'
+      : null
     await this.database.db.prepare(`
-      INSERT INTO chat_messages (id, sender_id, content, created_at)
-      VALUES (?, ?, ?, ?)
-    `).run(id, user.id, content, createdAt)
-    return {
-      message: {
-        id,
-        senderId: user.id,
-        senderName: user.displayName,
-        content,
-        createdAt,
-        deleted: false,
-      },
+      INSERT INTO chat_messages (
+        id, sender_id, content, created_at, attachment_data, attachment_type, attachment_name, attachment_kind
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      user.id,
+      content,
+      createdAt,
+      file?.buffer ?? null,
+      file ? normalizedMimeType(file.mimetype) : null,
+      attachmentName,
+      kind,
+    )
+    const message = {
+      id,
+      senderId: user.id,
+      senderName: user.displayName,
+      content,
+      createdAt,
+      deleted: false,
+      deletedBySender: false,
+      attachment: file ? {
+        url: `/api/chat/messages/${encodeURIComponent(id)}/media`,
+        name: attachmentName,
+        mimeType: normalizedMimeType(file.mimetype),
+        kind,
+      } : null,
+      editedAt: null,
     }
+    return { message }
+  }
+
+  @Get('messages/:id/media')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Content-Disposition', 'inline')
+  async getMessageMedia(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+  ) {
+    await this.requireUser(cookieHeader)
+    const row = await this.database.db.prepare(`
+      SELECT attachment_data, attachment_type, deleted_at
+      FROM chat_messages WHERE id = ?
+    `).get(messageId) as Record<string, unknown> | undefined
+    if (!row || row.deleted_at !== null || typeof row.attachment_type !== 'string') {
+      throw new NotFoundException('المرفق غير موجود.')
+    }
+    const data = asBuffer(row.attachment_data)
+    const mimeType = normalizedMimeType(row.attachment_type)
+    if (!data || !attachmentKindFor(mimeType) || !hasExpectedSignature(mimeType, data)) {
+      throw new NotFoundException('المرفق غير موجود.')
+    }
+    return new StreamableFile(data, { type: mimeType })
+  }
+
+  @Patch('messages/:id')
+  async editMessage(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+    @Body(new ValidationPipe({
+      expectedType: EditChatMessageDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: EditChatMessageDto,
+  ) {
+    const user = await this.requireUser(cookieHeader)
+    const current = await this.database.db.prepare(`
+      SELECT sender_id, attachment_data, deleted_at FROM chat_messages WHERE id = ?
+    `).get(messageId) as Record<string, unknown> | undefined
+    if (!current || current.deleted_at !== null || current.sender_id !== user.id) {
+      throw new NotFoundException('الرسالة غير موجودة.')
+    }
+    const content = body.content.trim()
+    if (!content && !asBuffer(current.attachment_data)) {
+      throw new HttpException('لا يمكن ترك الرسالة فارغة.', HttpStatus.BAD_REQUEST)
+    }
+    const editedAt = new Date().toISOString()
+    const result = await this.database.db.prepare(`
+      UPDATE chat_messages SET content = ?, edited_at = ?
+      WHERE id = ? AND sender_id = ? AND deleted_at IS NULL
+    `).run(content, editedAt, messageId, user.id)
+    if (result.changes === 0) throw new NotFoundException('الرسالة غير موجودة.')
+    return { success: true, editedAt }
+  }
+
+  @Delete('messages/:id')
+  async deleteMessage(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+  ) {
+    const user = await this.requireUser(cookieHeader)
+    const deletedAt = new Date().toISOString()
+    const result = await this.database.db.prepare(`
+      UPDATE chat_messages
+      SET content = '', attachment_data = NULL, attachment_type = NULL,
+        attachment_name = NULL, attachment_kind = NULL, deleted_at = ?, deleted_by = ?, deletion_reason = NULL
+      WHERE id = ? AND sender_id = ? AND deleted_at IS NULL
+    `).run(deletedAt, user.id, messageId, user.id)
+    if (result.changes === 0) throw new NotFoundException('الرسالة غير موجودة.')
+    return { success: true }
   }
 
   private async requireUser(cookieHeader: string | undefined) {

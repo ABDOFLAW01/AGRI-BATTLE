@@ -389,6 +389,23 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   const sentBody = await sentResponse.json() as { message: { id: string; senderName: string } }
   assert.equal(sentBody.message.senderName, 'Abusive Member')
 
+  const deniedEdit = await fetch(`${baseUrl}/api/chat/messages/${sentBody.message.id}`, {
+    method: 'PATCH',
+    headers: { Cookie: playerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Someone else edited this.' }),
+  })
+  assert.equal(deniedEdit.status, 404)
+
+  const ownerEdit = await fetch(`${baseUrl}/api/chat/messages/${sentBody.message.id}`, {
+    method: 'PATCH',
+    headers: { Cookie: memberCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: 'Please keep the public chat respectful and kind.' }),
+  })
+  assert.equal(ownerEdit.status, 200)
+  const ownerEditBody = await ownerEdit.json() as { success: boolean; editedAt: string }
+  assert.equal(ownerEditBody.success, true)
+  assert.equal(typeof ownerEditBody.editedAt, 'string')
+
   const moderationListResponse = await fetch(`${baseUrl}/api/admin/chat/messages`, {
     headers: { Cookie: primaryCookie },
   })
@@ -396,15 +413,16 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     messages: Array<{ id: string; senderEmail: string; content: string; deleted: boolean }>
   }
   assert.equal(moderationList.messages[0].senderEmail, 'member@example.test')
-  assert.equal(moderationList.messages[0].content, 'Please keep the public chat respectful.')
+  assert.equal(moderationList.messages[0].content, 'Please keep the public chat respectful and kind.')
   assert.equal(moderationList.messages[0].deleted, false)
 
   const chatRead = await fetch(`${baseUrl}/api/chat/messages`, {
     headers: { Cookie: primaryCookie },
   })
-  const chatBody = await chatRead.json() as { messages: Array<{ id: string; content: string; deleted: boolean }> }
-  assert.equal(chatBody.messages[0].content, 'Please keep the public chat respectful.')
+  const chatBody = await chatRead.json() as { messages: Array<{ id: string; content: string; deleted: boolean; editedAt: string | null }> }
+  assert.equal(chatBody.messages[0].content, 'Please keep the public chat respectful and kind.')
   assert.equal(chatBody.messages[0].deleted, false)
+  assert.equal(chatBody.messages[0].editedAt, ownerEditBody.editedAt)
 
   const removeMessage = await fetch(`${baseUrl}/api/admin/chat/messages/${sentBody.message.id}`, {
     method: 'DELETE',
@@ -419,6 +437,65 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   const moderatedBody = await moderatedChat.json() as { messages: Array<{ content: string; deleted: boolean }> }
   assert.equal(moderatedBody.messages[0].content, '')
   assert.equal(moderatedBody.messages[0].deleted, true)
+
+  const imageData = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+  const imageForm = new FormData()
+  imageForm.set('content', 'Field photo')
+  imageForm.set('file', new Blob([imageData], { type: 'image/png' }), 'field.png')
+  const imageMessageResponse = await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { Cookie: memberCookie },
+    body: imageForm,
+  })
+  assert.equal(imageMessageResponse.status, 201)
+  const imageMessageBody = await imageMessageResponse.json() as {
+    message: { id: string; attachment: { url: string; kind: string; mimeType: string } | null }
+  }
+  assert.equal(imageMessageBody.message.attachment?.kind, 'image')
+  assert.equal(imageMessageBody.message.attachment?.mimeType, 'image/png')
+
+  const imageMedia = await fetch(`${baseUrl}${imageMessageBody.message.attachment?.url}`, {
+    headers: { Cookie: playerCookie },
+  })
+  assert.equal(imageMedia.status, 200)
+  assert.equal(imageMedia.headers.get('content-type'), 'image/png')
+  assert.deepEqual(Buffer.from(await imageMedia.arrayBuffer()), imageData)
+  const anonymousMedia = await fetch(`${baseUrl}${imageMessageBody.message.attachment?.url}`)
+  assert.equal(anonymousMedia.status, 401)
+
+  const removeImage = await fetch(`${baseUrl}/api/admin/chat/messages/${imageMessageBody.message.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason: 'Inappropriate image' }),
+  })
+  assert.equal(removeImage.status, 200)
+  const removedImageMedia = await fetch(`${baseUrl}${imageMessageBody.message.attachment?.url}`, {
+    headers: { Cookie: memberCookie },
+  })
+  assert.equal(removedImageMedia.status, 404)
+
+  const audioData = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00])
+  const audioForm = new FormData()
+  audioForm.set('file', new Blob([audioData], { type: 'audio/webm;codecs=opus' }), 'voice.webm')
+  const audioMessageResponse = await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { Cookie: memberCookie },
+    body: audioForm,
+  })
+  assert.equal(audioMessageResponse.status, 201)
+  const audioMessageBody = await audioMessageResponse.json() as {
+    message: { id: string; attachment: { url: string; kind: string } | null }
+  }
+  assert.equal(audioMessageBody.message.attachment?.kind, 'audio')
+  const removeOwnMessage = await fetch(`${baseUrl}/api/chat/messages/${audioMessageBody.message.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: memberCookie },
+  })
+  assert.equal(removeOwnMessage.status, 200)
+  const removedOwnMedia = await fetch(`${baseUrl}${audioMessageBody.message.attachment?.url}`, {
+    headers: { Cookie: memberCookie },
+  })
+  assert.equal(removedOwnMedia.status, 404)
 
   const protectPrimary = await fetch(`${baseUrl}/api/admin/users/${primaryId}`, {
     method: 'DELETE',

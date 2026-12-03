@@ -4564,6 +4564,89 @@
   border-inline-start: 3px solid var(--gold);
 }
 
+.site-shell .public-chat-image-link {
+  display: block;
+  width: fit-content;
+  max-width: min(100%, 520px);
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.site-shell .public-chat-image-link img {
+  display: block;
+  max-width: 100%;
+  max-height: 380px;
+  object-fit: contain;
+}
+
+.site-shell .public-chat-audio {
+  display: block;
+  width: min(100%, 360px);
+  margin-top: 8px;
+}
+
+.site-shell .public-chat-edited {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: calc(10px * var(--ui-zoom, 1));
+}
+
+.site-shell .public-chat-actions,
+.site-shell .public-chat-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.site-shell .public-chat-tools input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.site-shell .public-chat-edit-form {
+  display: grid;
+  gap: 8px;
+  min-width: min(100%, 320px);
+}
+
+.site-shell .public-chat-edit-form textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--white);
+  font: inherit;
+  font-size: calc(13px * var(--ui-zoom, 1));
+  resize: vertical;
+}
+
+.site-shell .public-chat-file-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-zoom, 1));
+}
+
+.site-shell .public-chat-recording {
+  margin: 0;
+  color: var(--gold);
+  font-size: calc(11px * var(--ui-zoom, 1));
+}
+
 .site-shell .public-chat-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -4855,7 +4938,7 @@
   }
 }
 
-.site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]) {
+.site-shell :is(button:not(:disabled), a.button, a.mode-link, .topbar a, .site-footer a, [role="button"]) {
   transition:
     transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
     background 160ms ease,
@@ -4865,17 +4948,17 @@
     filter 160ms ease;
 }
 
-.site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]):hover {
+.site-shell :is(button:not(:disabled), a.button, a.mode-link, .topbar a, .site-footer a, [role="button"]):hover {
   transform: translateY(-3px) scale(1.04);
   filter: brightness(1.04);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]) {
+  .site-shell :is(button:not(:disabled), a.button, a.mode-link, .topbar a, .site-footer a, [role="button"]) {
     transition-duration: 160ms !important;
   }
 
-  .site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]):hover {
+  .site-shell :is(button:not(:disabled), a.button, a.mode-link, .topbar a, .site-footer a, [role="button"]):hover {
     transform: translateY(-3px) scale(1.04);
     filter: brightness(1.04);
   }

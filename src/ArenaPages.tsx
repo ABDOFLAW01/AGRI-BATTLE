@@ -95,6 +95,12 @@ type DuelState = {
   winnerId: string | null
   winnerName: string | null
 }
+type PublicChatAttachment = {
+  url: string
+  name: string
+  mimeType: string
+  kind: 'image' | 'audio'
+}
 type PublicChatMessage = {
   id: string
   senderId: string
@@ -102,7 +108,12 @@ type PublicChatMessage = {
   content: string
   createdAt: string
   deleted: boolean
+  deletedBySender: boolean
+  attachment: PublicChatAttachment | null
+  editedAt: string | null
 }
+const MAX_CHAT_ATTACHMENT_SIZE = 2 * 1024 * 1024
+const CHAT_AUDIO_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
 type PageProps = {
   path: string
   language: Language
@@ -127,12 +138,24 @@ async function readBody<T>(response: Response): Promise<T> {
 function isPublicChatMessage(value: unknown): value is PublicChatMessage {
   if (typeof value !== 'object' || value === null) return false
   const message = value as Record<string, unknown>
+  const attachment = message.attachment
+  const validAttachment = attachment === null || (
+    typeof attachment === 'object'
+    && attachment !== null
+    && typeof (attachment as Record<string, unknown>).url === 'string'
+    && typeof (attachment as Record<string, unknown>).name === 'string'
+    && typeof (attachment as Record<string, unknown>).mimeType === 'string'
+    && ['image', 'audio'].includes(String((attachment as Record<string, unknown>).kind))
+  )
   return typeof message.id === 'string'
     && typeof message.senderId === 'string'
     && typeof message.senderName === 'string'
     && typeof message.content === 'string'
     && typeof message.createdAt === 'string'
     && typeof message.deleted === 'boolean'
+    && typeof message.deletedBySender === 'boolean'
+    && validAttachment
+    && (message.editedAt === null || typeof message.editedAt === 'string')
 }
 
 function PracticePage({ language, user, onLogin }: PageProps) {
@@ -1721,7 +1744,29 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
   const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [recording, setRecording] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [busyMessageId, setBusyMessageId] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const recordingStreamRef = useRef<MediaStream | null>(null)
+  const recordingTimerRef = useRef<number | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current)
+      const recorder = recorderRef.current
+      if (recorder && recorder.state !== 'inactive') recorder.stop()
+      recordingStreamRef.current?.getTracks().forEach((track) => track.stop())
+    }
+  }, [])
 
   useEffect(() => {
     if (!user) return
@@ -1729,8 +1774,10 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
     const refresh = async () => {
       try {
         const response = await fetch('/api/chat/messages', { credentials: 'same-origin' })
-        const body = await readBody<{ messages?: PublicChatMessage[]; message?: unknown }>(response)
-        if (!response.ok || !body.messages) throw new Error(messageFrom(body, ar ? 'تعذّر تحميل المحادثة.' : 'Could not load chat.'))
+        const body = await readBody<{ messages?: unknown; message?: unknown }>(response)
+        if (!response.ok || !Array.isArray(body.messages) || !body.messages.every(isPublicChatMessage)) {
+          throw new Error(messageFrom(body, ar ? 'تعذّر تحميل المحادثة.' : 'Could not load chat.'))
+        }
         if (active) {
           const nextMessages = body.messages
           setMessages((current) => {
@@ -1741,6 +1788,10 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                 && message.content === next.content
                 && message.createdAt === next.createdAt
                 && message.deleted === next.deleted
+                && message.deletedBySender === next.deletedBySender
+                && message.editedAt === next.editedAt
+                && message.attachment?.url === next.attachment?.url
+                && message.attachment?.name === next.attachment?.name
             })
             return unchanged ? current : nextMessages
           })
@@ -1765,15 +1816,17 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const content = draft.trim()
-    if (!content || sending) return
+    if ((!content && !selectedFile) || sending || recording) return
     setSending(true)
     setError('')
     try {
+      const formData = new FormData()
+      if (content) formData.set('content', content)
+      if (selectedFile) formData.set('file', selectedFile)
       const response = await fetch('/api/chat/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ content }),
+        body: formData,
       })
       const body = await readBody<{ message?: unknown }>(response)
       if (!response.ok || !isPublicChatMessage(body.message)) {
@@ -1784,10 +1837,141 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
         ? current
         : [...current, sentMessage].slice(-50))
       setDraft('')
+      setSelectedFile(null)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر إرسال الرسالة.' : 'Could not send message.'))
     } finally {
       setSending(false)
+    }
+  }
+
+  const chooseImage = (event: { currentTarget: HTMLInputElement }) => {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError(ar ? 'اختر صورة بصيغة JPG أو PNG أو WebP.' : 'Choose a JPG, PNG, or WebP image.')
+      return
+    }
+    if (file.size > MAX_CHAT_ATTACHMENT_SIZE) {
+      setError(ar ? 'الحد الأقصى لحجم المرفق 2 ميغابايت.' : 'Attachments must be 2 MB or smaller.')
+      return
+    }
+    setError('')
+    setSelectedFile(file)
+  }
+
+  const toggleRecording = async () => {
+    if (recording) {
+      if (recorderRef.current?.state === 'recording') recorderRef.current.stop()
+      return
+    }
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setError(ar ? 'تسجيل الصوت غير مدعوم في هذا المتصفح.' : 'Audio recording is not supported in this browser.')
+      return
+    }
+    let stream: MediaStream | null = null
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mimeType = CHAT_AUDIO_TYPES.find((type) => MediaRecorder.isTypeSupported(type))
+      const recorder = new MediaRecorder(stream, mimeType
+        ? { mimeType, audioBitsPerSecond: 64_000 }
+        : { audioBitsPerSecond: 64_000 })
+      recordingStreamRef.current = stream
+      recorderRef.current = recorder
+      chunksRef.current = []
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data)
+      }
+      recorder.onstop = () => {
+        stream?.getTracks().forEach((track) => track.stop())
+        recordingStreamRef.current = null
+        recorderRef.current = null
+        if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current)
+        recordingTimerRef.current = null
+        const type = recorder.mimeType || mimeType || 'audio/webm'
+        const blob = new Blob(chunksRef.current, { type })
+        if (!mountedRef.current) return
+        setRecording(false)
+        if (!blob.size || blob.size > MAX_CHAT_ATTACHMENT_SIZE) {
+          setError(ar ? 'تعذّر حفظ التسجيل أو تجاوز حجمه 2 ميغابايت.' : 'The recording is empty or exceeds 2 MB.')
+          return
+        }
+        const extension = type.includes('ogg') ? 'ogg'
+          : type.includes('mp4') ? 'm4a'
+            : type.includes('mpeg') ? 'mp3'
+              : type.includes('wav') ? 'wav'
+                : 'webm'
+        setError('')
+        setSelectedFile(new File([blob], `voice-message.${extension}`, { type }))
+      }
+      recorder.start()
+      setRecording(true)
+      recordingTimerRef.current = window.setTimeout(() => {
+        if (recorder.state === 'recording') recorder.stop()
+      }, 60_000)
+    } catch (reason) {
+      stream?.getTracks().forEach((track) => track.stop())
+      setRecording(false)
+      setError(reason instanceof Error
+        ? (ar ? `تعذّر بدء التسجيل: ${reason.message}` : `Could not start recording: ${reason.message}`)
+        : (ar ? 'تعذّر بدء التسجيل. تحقق من إذن الميكروفون.' : 'Could not start recording. Check microphone permissions.'))
+    }
+  }
+
+  const editMessage = async (event: FormEvent<HTMLFormElement>, message: PublicChatMessage) => {
+    event.preventDefault()
+    const content = editDraft.trim()
+    if (!content && !message.attachment) {
+      setError(ar ? 'لا يمكن ترك الرسالة فارغة.' : 'A message cannot be empty.')
+      return
+    }
+    setBusyMessageId(message.id)
+    setError('')
+    try {
+      const response = await fetch(`/api/chat/messages/${encodeURIComponent(message.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ content }),
+      })
+      const body = await readBody<{ success?: unknown; editedAt?: unknown; message?: unknown }>(response)
+      if (!response.ok || body.success !== true || typeof body.editedAt !== 'string') {
+        throw new Error(messageFrom(body, ar ? 'تعذّر تعديل الرسالة.' : 'Could not edit message.'))
+      }
+      setMessages((current) => current.map((item) => item.id === message.id
+        ? { ...item, content, editedAt: body.editedAt as string }
+        : item))
+      setEditingId(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر تعديل الرسالة.' : 'Could not edit message.'))
+    } finally {
+      setBusyMessageId(null)
+    }
+  }
+
+  const deleteMessage = async (message: PublicChatMessage) => {
+    const confirmed = window.confirm(ar ? 'هل تريد حذف هذه الرسالة؟' : 'Delete this message?')
+    if (!confirmed) return
+    setBusyMessageId(message.id)
+    setError('')
+    try {
+      const response = await fetch(`/api/chat/messages/${encodeURIComponent(message.id)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      })
+      const body = await readBody<{ success?: unknown; message?: unknown }>(response)
+      if (!response.ok || body.success !== true) {
+        throw new Error(messageFrom(body, ar ? 'تعذّر حذف الرسالة.' : 'Could not delete message.'))
+      }
+      setMessages((current) => current.map((item) => item.id === message.id
+        ? { ...item, content: '', deleted: true, deletedBySender: true, attachment: null, editedAt: null }
+        : item))
+      setEditingId(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر حذف الرسالة.' : 'Could not delete message.'))
+    } finally {
+      setBusyMessageId(null)
     }
   }
 
@@ -1815,15 +1999,114 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                   <strong>{message.senderName}</strong>
                   <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString(ar ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })}</time>
                 </div>
-                <p>{message.deleted ? (ar ? 'حُذفت الرسالة بواسطة الإدارة.' : 'Message removed by moderation.') : message.content}</p>
+                {message.deleted ? (
+                  <p>{message.deletedBySender
+                    ? (ar ? 'قمت بحذف هذه الرسالة.' : 'You deleted this message.')
+                    : (ar ? 'حُذفت الرسالة بواسطة الإدارة.' : 'Message removed by moderation.')}</p>
+                ) : editingId === message.id ? (
+                  <form className="public-chat-edit-form" onSubmit={(event) => void editMessage(event, message)}>
+                    <textarea
+                      value={editDraft}
+                      onChange={(event) => setEditDraft(event.target.value)}
+                      maxLength={2000}
+                      aria-label={ar ? 'تعديل الرسالة' : 'Edit message'}
+                    />
+                    <div className="public-chat-actions">
+                      <button className="button button-primary" disabled={busyMessageId === message.id}>
+                        {ar ? 'حفظ' : 'Save'}
+                      </button>
+                      <button className="button button-outline" type="button" onClick={() => setEditingId(null)}>
+                        {ar ? 'إلغاء' : 'Cancel'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    {message.content && <p>{message.content}</p>}
+                    {message.attachment?.kind === 'image' && (
+                      <a className="public-chat-image-link" href={message.attachment.url} target="_blank" rel="noreferrer">
+                        <img src={message.attachment.url} alt={message.attachment.name} loading="lazy" />
+                      </a>
+                    )}
+                    {message.attachment?.kind === 'audio' && (
+                      <audio className="public-chat-audio" controls preload="metadata" src={message.attachment.url}>
+                        {ar ? 'المتصفح لا يدعم تشغيل الصوت.' : 'Your browser does not support audio playback.'}
+                      </audio>
+                    )}
+                    {message.editedAt && <span className="public-chat-edited">{ar ? 'معدّلة' : 'edited'}</span>}
+                    {message.senderId === user.id && (
+                      <div className="public-chat-actions">
+                        <button
+                          className="button button-outline"
+                          type="button"
+                          disabled={busyMessageId === message.id}
+                          onClick={() => {
+                            setEditingId(message.id)
+                            setEditDraft(message.content)
+                          }}
+                        >
+                          {ar ? 'تعديل' : 'Edit'}
+                        </button>
+                        <button
+                          className="button button-outline"
+                          type="button"
+                          disabled={busyMessageId === message.id}
+                          onClick={() => void deleteMessage(message)}
+                        >
+                          {ar ? 'حذف' : 'Delete'}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </article>
             ))}
             <div ref={bottomRef} />
           </div>
           {error && <p className="form-error" role="alert">{error}</p>}
+          {selectedFile && (
+            <div className="public-chat-file-preview">
+              <span>{selectedFile.name} ({Math.ceil(selectedFile.size / 1024)} KB)</span>
+              <button
+                className="button button-outline"
+                type="button"
+                onClick={() => setSelectedFile(null)}
+                aria-label={ar ? 'إزالة المرفق' : 'Remove attachment'}
+              >
+                {ar ? 'إزالة' : 'Remove'}
+              </button>
+            </div>
+          )}
+          {recording && <p className="public-chat-recording" role="status">{ar ? 'جارٍ التسجيل... الحد الأقصى 60 ثانية.' : 'Recording... maximum 60 seconds.'}</p>}
+          <div className="public-chat-tools">
+            <input
+              ref={fileInputRef}
+              className="visually-hidden"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={chooseImage}
+              aria-label={ar ? 'اختيار صورة' : 'Choose image'}
+            />
+            <button
+              className="button button-outline"
+              type="button"
+              disabled={sending || recording}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {ar ? 'إرفاق صورة' : 'Attach image'}
+            </button>
+            <button
+              className="button button-outline"
+              type="button"
+              disabled={sending || Boolean(selectedFile)}
+              onClick={() => void toggleRecording()}
+            >
+              {recording ? (ar ? 'إيقاف التسجيل' : 'Stop recording') : (ar ? 'تسجيل صوت' : 'Record audio')}
+            </button>
+          </div>
           <form className="public-chat-form" onSubmit={(event) => void send(event)}>
             <input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={2000} placeholder={ar ? 'اكتب رسالة...' : 'Write a message...'} aria-label={ar ? 'رسالة الدردشة' : 'Chat message'} />
-            <button className="button button-primary" disabled={sending || !draft.trim()}>{sending ? (ar ? 'جارٍ الإرسال...' : 'Sending...') : (ar ? 'إرسال' : 'Send')}</button>
+            <button className="button button-primary" disabled={sending || recording || (!draft.trim() && !selectedFile)}>{sending ? (ar ? 'جارٍ الإرسال...' : 'Sending...') : (ar ? 'إرسال' : 'Send')}</button>
           </form>
         </div>
       )}

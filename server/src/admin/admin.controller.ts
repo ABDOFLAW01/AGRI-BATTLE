@@ -689,7 +689,9 @@ export class AdminController {
     const removedAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
       const result = await this.database.db.prepare(`
-        UPDATE chat_messages SET content = '', deleted_at = ?, deleted_by = ?, deletion_reason = ?
+        UPDATE chat_messages
+        SET content = '', attachment_data = NULL, attachment_type = NULL,
+          attachment_name = NULL, attachment_kind = NULL, deleted_at = ?, deleted_by = ?, deletion_reason = ?
         WHERE id = ? AND deleted_at IS NULL
       `).run(removedAt, actor.id, body.reason.trim(), messageId)
       if (result.changes === 0) throw new NotFoundException('الرسالة غير موجودة أو سبق حذفها.')

@@ -125,11 +125,21 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   sender_id TEXT NOT NULL REFERENCES users(id),
   content TEXT NOT NULL,
   created_at TEXT NOT NULL,
+  attachment_data BYTEA,
+  attachment_type TEXT,
+  attachment_name TEXT,
+  attachment_kind TEXT,
+  edited_at TEXT,
   deleted_at TEXT,
   deleted_by TEXT REFERENCES users(id),
   deletion_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS chat_messages_created_idx ON chat_messages(created_at);
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_data BYTEA;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_type TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_name TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_kind TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS edited_at TEXT;
 CREATE TABLE IF NOT EXISTS admin_audit (
   id TEXT PRIMARY KEY,
   actor_id TEXT NOT NULL REFERENCES users(id),
