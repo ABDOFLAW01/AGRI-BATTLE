@@ -5,6 +5,17 @@ on:
     tags:
       - "app-v*"
   workflow_dispatch:
+    inputs:
+      accept_android_sdk_licenses:
+        description: Accept official Android SDK licenses to build the APK
+        type: boolean
+        required: true
+        default: false
+      release_tag:
+        description: Existing app release tag to publish to
+        type: string
+        required: false
+        default: app-v1.0.1
 
 permissions:
   contents: write
@@ -12,6 +23,7 @@ permissions:
 jobs:
   android:
     name: Android APK
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.accept_android_sdk_licenses == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +34,8 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           accept-android-sdk-licenses: false
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
@@ -69,7 +83,12 @@ jobs:
 
   publish:
     name: Publish download release
-    if: startsWith(github.ref, 'refs/tags/app-v')
+    if: >-
+      always() &&
+      needs.desktop.result == 'success' &&
+      (needs.android.result == 'success' || needs.android.result == 'skipped') &&
+      (startsWith(github.ref, 'refs/tags/app-v') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''))
     needs:
       - android
       - desktop
@@ -82,13 +101,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          name: AGRI BATTLE ${{ github.ref_name }}
+          name: AGRI BATTLE ${{ github.event.inputs.release_tag || github.ref_name }}
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
           body: |
             Download the file for your device:
-            - Android: install `app-debug.apk` (sideload; debug certificate).
+            - Android APK: included only when Android SDK license acceptance was explicitly selected for this run.
             - Windows 10/11 x64: run the unsigned `.exe` installer; Windows may show an unknown-publisher warning.
             - Linux x64: use the `.AppImage` or install the `.deb`.
 
-            These apps open the live AGRI BATTLE service and require an internet connection. A new APK may require uninstalling an older debug-signed APK first. No Apple builds are included.
+            These apps open the live AGRI BATTLE service and require an internet connection. Android APKs use a debug certificate; installing a newer build may require uninstalling the previous APK. No Apple builds are included.
           files: downloads/**/*
           fail_on_unmatched_files: true
