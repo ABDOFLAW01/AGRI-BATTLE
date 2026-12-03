@@ -1205,7 +1205,10 @@ function App() {
         </div>
 
         {founderName && <div className="founder-card">
-          <div className="founder-seal"><span>{founderName ? (language === 'ar' ? 'ح' : 'F') : '؟'}</span>{founderName && <i>✦</i>}</div>
+          <div className="founder-seal">
+            <img className="founder-avatar-image" src="/founder-avatar.jpeg" alt={founderName} />
+            <i aria-hidden="true">✦</i>
+          </div>
           <div className="founder-copy">
             <span className="founder-label">{t.founderRole}</span>
             <strong>{founderName}</strong>
