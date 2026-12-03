@@ -344,9 +344,10 @@ type SiteFooterProps = {
   language: Language
   slogan: string
   onNavigate: (path: string) => void
+  user: User | null
 }
 
-function SiteFooter({ language, slogan, onNavigate }: SiteFooterProps) {
+function SiteFooter({ language, slogan, onNavigate, user }: SiteFooterProps) {
   const links = [
     { path: '/', ar: 'الرئيسية', en: 'Home' },
     { path: '/play', ar: 'التدريب', en: 'Practice' },
@@ -376,11 +377,13 @@ function SiteFooter({ language, slogan, onNavigate }: SiteFooterProps) {
         <nav className="footer-site-links" aria-label={language === 'ar' ? 'روابط الموقع' : 'Site links'}>
           <h2>{language === 'ar' ? 'روابط الموقع' : 'Explore AGRI BATTLE'}</h2>
           <div className="footer-link-grid">
-            {links.map((link) => (
-              <a key={link.path} href={link.path} onClick={(event) => { event.preventDefault(); onNavigate(link.path) }}>
-                {language === 'ar' ? link.ar : link.en}
-              </a>
-            ))}
+            {links
+              .filter((link) => link.path !== '/admin' || user?.role === 'ADMIN' || user?.role === 'FOUNDER')
+              .map((link) => (
+                <a key={link.path} href={link.path} onClick={(event) => { event.preventDefault(); onNavigate(link.path) }}>
+                  {language === 'ar' ? link.ar : link.en}
+                </a>
+              ))}
           </div>
         </nav>
 
@@ -1268,7 +1271,7 @@ function App() {
         </div>
       </section>
 
-      <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} />
+      <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} user={user} />
       </>
       ) : path === '/profile' ? (
         <>
@@ -1425,7 +1428,7 @@ function App() {
             <div className="page-card access-card"><p>{t.signingIn}</p></div>
           )}
         </section>
-        <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} />
+        <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} user={user} />
         </>
       ) : (
         <>
@@ -1437,7 +1440,7 @@ function App() {
             onLogin={() => openAccount('login')}
             onNavigate={navigate}
           />
-          <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} />
+          <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} user={user} />
         </>
       )}
 
