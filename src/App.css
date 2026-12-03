@@ -4875,13 +4875,17 @@
 }
 
 .site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]):hover {
-  transform: translateY(-2px) scale(1.025);
+  transform: translateY(-3px) scale(1.04);
   filter: brightness(1.04);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]) {
+    transition-duration: 160ms !important;
+  }
+
   .site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]):hover {
-    transform: none;
-    filter: none;
+    transform: translateY(-3px) scale(1.04);
+    filter: brightness(1.04);
   }
 }
