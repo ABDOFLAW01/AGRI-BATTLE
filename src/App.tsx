@@ -388,11 +388,19 @@ function SiteFooter({ language, slogan, onNavigate, user }: SiteFooterProps) {
         </nav>
 
         <section className="footer-contact">
-          <h2>{language === 'ar' ? 'تواصل معنا' : 'Contact'}</h2>
-          <p>{language === 'ar' ? 'للاستفسارات والدعم، راسلنا مباشرة عبر واتساب.' : 'For questions or support, message us directly on WhatsApp.'}</p>
-          <a className="footer-contact-link" href="https://wa.me/201004873824" target="_blank" rel="noopener noreferrer">
-            <span aria-hidden="true">↗</span> +20 1004873824
-          </a>
+          <div className="footer-contact-main">
+            <div className="footer-contact-copy">
+              <h2>{language === 'ar' ? 'تواصل معنا' : 'Contact'}</h2>
+              <p>{language === 'ar' ? 'للاستفسارات والدعم، راسلنا مباشرة عبر واتساب.' : 'For questions or support, message us directly on WhatsApp.'}</p>
+              <a className="footer-contact-link" href="https://wa.me/201004873824" target="_blank" rel="noopener noreferrer">
+                <span aria-hidden="true">↗</span> +20 1004873824
+              </a>
+            </div>
+            <img className="footer-contact-tech-logo" src="/a-tech-logo.png" alt="A-TECH" />
+          </div>
+          <p className="footer-developer-credit">
+            {language === 'ar' ? 'تم الإنشاء بواسطة' : 'Created by'} <strong>A-TECH</strong>
+          </p>
         </section>
 
       </div>
