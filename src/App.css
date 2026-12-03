@@ -4863,3 +4863,25 @@
     justify-content: flex-start;
   }
 }
+
+.site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]) {
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease,
+    filter 160ms ease;
+}
+
+.site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]):hover {
+  transform: translateY(-2px) scale(1.025);
+  filter: brightness(1.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site-shell :is(button:not(:disabled), a.button, a.mode-link, [role="button"]):hover {
+    transform: none;
+    filter: none;
+  }
+}

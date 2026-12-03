@@ -1232,16 +1232,18 @@ function App() {
           <p>{language === 'ar' ? 'اختر الصفحة التي تناسبك وانتقل مباشرة إلى التدريب أو التعلّم أو متابعة المنافسة.' : 'Choose a page and jump straight into practice, learning, or competition.'}</p>
         </div>
         <div className="page-overview-grid">
-          {pageOverview.map((page) => (
-            <article className="page-overview-card" key={page.path}>
-              <span className="page-overview-icon" aria-hidden="true">{page.icon}</span>
-              <h3>{page.title}</h3>
-              <p>{page.description}</p>
-              <a className="button button-outline page-overview-link" href={page.path} onClick={(event) => { event.preventDefault(); navigate(page.path) }}>
-                {page.action}<span aria-hidden="true">↗</span>
-              </a>
-            </article>
-          ))}
+          {pageOverview
+            .filter((page) => page.path !== '/admin' || user?.role === 'ADMIN' || user?.role === 'FOUNDER')
+            .map((page) => (
+              <article className="page-overview-card" key={page.path}>
+                <span className="page-overview-icon" aria-hidden="true">{page.icon}</span>
+                <h3>{page.title}</h3>
+                <p>{page.description}</p>
+                <a className="button button-outline page-overview-link" href={page.path} onClick={(event) => { event.preventDefault(); navigate(page.path) }}>
+                  {page.action}<span aria-hidden="true">↗</span>
+                </a>
+              </article>
+            ))}
         </div>
       </section>
 
