@@ -1,0 +1,8 @@
+{
+  "name": "agri-battle-desktop",
+  "version": "1.0.0",
+  "description": "Installable AGRI BATTLE desktop client",
+  "author": "AGRI BATTLE",
+  "private": true,
+  "main": "main.cjs"
+}

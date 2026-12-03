@@ -15,6 +15,9 @@ dist-ssr
 .env
 .env.*
 !.env.example
+/release
+/android/.gradle
+/android/app/build
 
 # Editor directories and files
 .vscode/*
