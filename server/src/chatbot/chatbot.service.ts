@@ -122,6 +122,11 @@ export class ChatbotService {
     const isArabic = /[\u0600-\u06ff]/.test(question)
     const topics: Array<{ matches: string[]; ar: string; en: string }> = [
       {
+        matches: ['السلام عليكم', 'مرحبا', 'مرحبًا', 'أهلا', 'اهلا', 'hi', 'hello'],
+        ar: 'وعليكم السلام! أقدر أساعدك في استخدام المنصة وبعض الموضوعات الزراعية. ما الذي تريد معرفته؟',
+        en: 'Hello! I can help with the platform and selected agriculture topics. What would you like to know?',
+      },
+      {
         matches: ['حساب', 'تسجيل', 'login', 'register', 'account'],
         ar: 'تقدر تنشئ حسابًا بالبريد الإلكتروني وكلمة المرور أو تسجل الدخول من أعلى الصفحة. الحسابات محفوظة على خادم AGRI BATTLE، ولا نستخدم SMS.',
         en: 'Create an account with your email and password, or log in from the top bar. Accounts are stored by the AGRI BATTLE server; SMS is not used.',
@@ -191,8 +196,8 @@ export class ChatbotService {
     const content = topic
       ? (isArabic ? topic.ar : topic.en)
       : (isArabic
-        ? 'أنا مساعد المساعدة المحلي في AGRI BATTLE. أستطيع الإجابة عن الحسابات واللغة والمظهر وحالة الأنظمة. لم يُضبط مزوّد ذكاء اصطناعي بعد، لذلك لا أستطيع الإجابة عن الأسئلة العامة.'
-        : 'I am AGRI BATTLE’s local help assistant. I can answer about accounts, language, themes, and feature availability. An AI provider is not configured, so I cannot answer general-knowledge questions.')
+        ? 'أنا مساعد AGRI BATTLE المحلي. أستطيع المساعدة في استخدام المنصة وبعض الموضوعات الزراعية المحددة. لا تتوفر إجابات عامة بالذكاء الاصطناعي حاليًا لأن مزوّد الذكاء الاصطناعي غير مُعدّ.'
+        : 'I am AGRI BATTLE’s local assistant. I can help with using the platform and selected agriculture topics. General AI answers are unavailable because an AI provider has not been configured.')
     return { role: 'assistant' as const, content, mode: 'local' as const }
   }
 

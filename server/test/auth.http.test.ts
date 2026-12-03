@@ -466,6 +466,20 @@ test('local help chatbot responds without an external AI provider', async () => 
   assert.match(body.content, /Arabic and English/)
 })
 
+test('local help chatbot greets Arabic users naturally', async () => {
+  const response = await fetch(`${baseUrl}/api/chatbot/message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'السلام عليكم' }],
+    }),
+  })
+  assert.equal(response.status, 201)
+  const body = await response.json() as { content: string; mode: string }
+  assert.equal(body.mode, 'local')
+  assert.match(body.content, /وعليكم السلام/)
+})
+
 test('local tutor teaches a specific agricultural concept', async () => {
   const response = await fetch(`${baseUrl}/api/chatbot/message`, {
     method: 'POST',

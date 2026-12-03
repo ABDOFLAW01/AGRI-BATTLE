@@ -131,11 +131,11 @@ const translations = {
     chatOpen: 'افتح مساعد AGRI BATTLE',
     chatTitle: 'مساعد الساحة',
     chatIntro: 'اسأل عن المنصة. لن يدّعي المساعد الوصول إلى حسابك أو نتائجك.',
-    chatLocalDisclosure: 'هذا مساعد محلي محدود، وليس نموذج ذكاء اصطناعي. لا يطّلع على بيانات الحساب.',
+    chatLocalDisclosure: 'الإجابات المحلية محدودة بمواضيع المنصة وبعض موضوعات الزراعة، ولا يطّلع المساعد على بيانات حسابك.',
     chatPlaceholder: 'اكتب سؤالك...',
     chatSend: 'إرسال',
     chatUnavailable: 'تعذّر الاتصال بخادم المساعد.',
-    chatLocalMode: 'مساعد محلي — مزوّد الذكاء الاصطناعي غير مضبوط',
+    chatLocalMode: 'مساعد محلي محدود — الإجابات العامة غير متاحة',
     chatDisclosure: 'تُرسل رسائلك إلى مزوّد AI الذي يضبطه مسؤول الخادم.',
     chatSending: 'جارٍ الرد...',
     accountError: 'تعذّر إكمال الطلب.',
@@ -998,7 +998,7 @@ function App() {
   }
 
   return (
-    <main className="site-shell" dir={language === 'ar' ? 'rtl' : 'ltr'} data-theme={theme} style={shellStyle}>
+    <main className="site-shell" dir={language === 'ar' ? 'rtl' : 'ltr'} data-theme={theme} data-page={path} style={shellStyle}>
       <header className="topbar">
         <a className="brand" href="/" aria-label="AGRI BATTLE" onClick={(event) => {
           event.preventDefault()
