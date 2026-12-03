@@ -15,7 +15,7 @@ on:
         description: Existing app release tag to publish to
         type: string
         required: false
-        default: app-v1.0.1
+        default: app-v1.0.2
 
 permissions:
   contents: write
@@ -26,12 +26,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.accept_android_sdk_licenses == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: false
       - name: Accept Android SDK licenses
@@ -64,8 +64,8 @@ jobs:
             target: --linux AppImage deb
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
