@@ -3113,6 +3113,17 @@
     color: var(--white);
   }
 
+  .download-card-unavailable {
+    opacity: 0.72;
+  }
+
+  .download-unavailable {
+    grid-column: 1 / -1;
+    color: var(--muted);
+    font-size: calc(12px * var(--ui-zoom, 1));
+    font-weight: 700;
+  }
+
   .download-note {
     display: grid;
     gap: 8px;
