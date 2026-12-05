@@ -305,7 +305,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
     { key: 'ai', ar: 'المعلّم والذكاء الاصطناعي', en: 'AI tutor', descriptionAr: 'متابعة أسئلة المستخدمين وردود المعلّم المسجلة لمراجعة الجودة.', descriptionEn: 'Review recorded learner questions and tutor responses for quality.' },
     { key: 'materials', ar: 'المكتبة والمنهج', en: 'Learning materials', descriptionAr: 'إضافة الكتب والدروس والصور والفيديوهات ونشر محتوى المنهج.', descriptionEn: 'Add and publish books, lessons, images, and videos.' },
     { key: 'audit', ar: 'سجل الإدارة', en: 'Audit log', descriptionAr: 'مراجعة التغييرات الإدارية وأسبابها وتواريخ تنفيذها.', descriptionEn: 'Review administrative changes, reasons, and timestamps.' },
-    { key: 'design', ar: 'تصميم الموقع', en: 'Site design', descriptionAr: 'تخصيص ألوان الموقع وتحريك عناصر صفحاته ثم معاينة التعديلات ونشرها.', descriptionEn: 'Customize site colors and page element positions, preview changes, and publish them.' },
+    { key: 'design', ar: 'تصميم الموقع', en: 'Site design', descriptionAr: 'تخصيص الألوان والخطوط والمسافات والحدود وأحجام العناصر ومواضعها ثم معاينة التعديلات ونشرها.', descriptionEn: 'Customize colors, typography, spacing, borders, element sizes and positions, then preview and publish changes.' },
   ]
   const activeSection = adminSections.find((section) => section.key === sectionKey)
   const isOverview = !activeSection
@@ -957,6 +957,18 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
             ? 'إدارة الحسابات والامتحانات والمحادثات وردود المساعد ومحتوى المنهج. التغييرات الحساسة تُسجّل على الخادم.'
             : 'Manage accounts, exams, conversations, tutor responses, and course materials. Sensitive changes are audited on the server.')
           : (ar ? `إدارة ${activeSection?.ar} ومراجعة بياناتها.` : `Manage ${activeSection?.en} and review its records.`)}</p>
+        {isOverview && designAccessGranted && (
+          <a
+            className="button button-primary admin-design-launch"
+            href="/admin/design"
+            onClick={(event) => {
+              event.preventDefault()
+              navigateAdmin('/admin/design')
+            }}
+          >
+            {ar ? 'تعديل تصميم الموقع' : 'Edit site design'} <span aria-hidden="true">↗</span>
+          </a>
+        )}
         {!isOverview && (
           <button className="button button-outline admin-back-button" type="button" onClick={() => navigateAdmin('/admin')}>
             <span aria-hidden="true">{ar ? '→' : '←'}</span> {ar ? 'العودة إلى لوحة الإدارة' : 'Back to admin'}
@@ -1414,6 +1426,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
         <p>{ar
           ? 'عدّل ألوان الموقع والأزرار، ثم اختر أي عنصر لضبط ألوانه وخطه ومحاذاته وحجمه وإطاره ومسافاته وموضعه. التغييرات معاينة خاصة ولا تُنشر للزوار إلا بعد ضغط زر النشر.'
           : 'Edit site and button colors, then select an element to adjust its colors, typography, alignment, size, borders, spacing, and position. Changes stay private until you publish them.'}</p>
+        <p className="design-editor-route">{ar ? 'مسار الصفحة: /admin/design' : 'Page path: /admin/design'}</p>
         {checkingDesignAccess && <p>{ar ? 'جارٍ التحقق من صلاحية المؤسس...' : 'Checking founder permissions...'}</p>}
         {designAccessError && <p className="form-error" role="alert">{designAccessError}</p>}
         {designAccessGranted && (

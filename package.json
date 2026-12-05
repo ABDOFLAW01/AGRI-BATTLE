@@ -63,6 +63,7 @@
       "!../node_modules/**"
     ],
     "win": {
+      "artifactName": "AGRI-BATTLE-windows-${arch}.${ext}",
       "icon": "desktop/assets/app.ico",
       "target": [
         {
@@ -79,6 +80,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "linux": {
+      "artifactName": "AGRI-BATTLE-linux-${arch}.${ext}",
       "icon": "desktop/assets/app.png",
       "category": "Education",
       "target": [
