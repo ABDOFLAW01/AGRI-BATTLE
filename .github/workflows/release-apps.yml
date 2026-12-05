@@ -90,6 +90,21 @@ jobs:
           sudo gem install fpm --no-document
       - name: Package desktop app
         run: npm run package:desktop -- --publish never ${{ matrix.target }} --${{ matrix.arch }}
+      - name: Name Windows ARM64 installer
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $installerName = "AGRI.BATTLE.Setup.$version.exe"
+          $armInstallerName = "AGRI.BATTLE.Setup.$version-arm64.exe"
+          Move-Item "release/$installerName" "release/$armInstallerName"
+          if (Test-Path "release/$installerName.blockmap") {
+            Move-Item "release/$installerName.blockmap" "release/$armInstallerName.blockmap"
+          }
+          if (Test-Path "release/latest.yml") {
+            (Get-Content -Raw "release/latest.yml").Replace($installerName, $armInstallerName) |
+              Set-Content -NoNewline "release/latest.yml"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
