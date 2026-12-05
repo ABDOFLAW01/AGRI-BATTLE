@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArenaPage } from './ArenaPages'
+import { SiteDesignStudio } from './SiteDesignStudio'
+import { DEFAULT_SITE_DESIGN, isSiteDesign, siteDesignCss } from './siteDesign'
+import type { SiteDesign } from './siteDesign'
 import './App.css'
 
 type Language = 'ar' | 'en'
@@ -441,6 +444,13 @@ function App() {
   const [apiState, setApiState] = useState<ApiState>('checking')
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
+  const [headerAvatar, setHeaderAvatar] = useState<(Pick<Profile, 'avatarKey' | 'avatarUrl'> & { userId: string }) | null>(null)
+  const [siteDesign, setSiteDesign] = useState<SiteDesign>(DEFAULT_SITE_DESIGN)
+  const [publishedSiteDesign, setPublishedSiteDesign] = useState<SiteDesign>(DEFAULT_SITE_DESIGN)
+  const [siteDesignEditing, setSiteDesignEditing] = useState(false)
+  const [publishingSiteDesign, setPublishingSiteDesign] = useState(false)
+  const [siteDesignError, setSiteDesignError] = useState('')
+  const [siteDesignNotice, setSiteDesignNotice] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileError, setProfileError] = useState('')
   const [profileSaved, setProfileSaved] = useState(false)
@@ -580,6 +590,25 @@ function App() {
   }, [language])
 
   useEffect(() => {
+    let active = true
+    void fetch('/api/admin/design/published', { cache: 'no-store' })
+      .then(async (response) => {
+        const body = await response.json() as { design?: unknown; message?: unknown }
+        if (!response.ok || !isSiteDesign(body.design)) {
+          throw new Error(getApiMessage(body, 'Could not load site design.'))
+        }
+        if (active) {
+          setSiteDesign(body.design)
+          setPublishedSiteDesign(body.design)
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) setSiteDesignError(error instanceof Error ? error.message : 'Could not load site design.')
+      })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
     document.body.dataset.theme = theme
     localStorage.setItem('agri-theme', theme)
   }, [theme])
@@ -676,6 +705,27 @@ function App() {
     }
   }, [user])
 
+  const headerUserId = user?.id
+  useEffect(() => {
+    if (!headerUserId) return
+    let active = true
+    void fetch('/api/profile/me', { credentials: 'same-origin' })
+      .then(async (response) => {
+        const body = await response.json() as { profile?: Profile; message?: unknown }
+        if (!response.ok || !body.profile) throw new Error(getApiMessage(body, t.accountError))
+        if (active) setHeaderAvatar({
+          userId: headerUserId,
+          avatarKey: body.profile.avatarKey,
+          avatarUrl: body.profile.avatarUrl,
+        })
+      })
+      .catch(() => {
+        if (active) setHeaderAvatar(null)
+      })
+
+    return () => { active = false }
+  }, [headerUserId, t.accountError])
+
   useEffect(() => {
     if (path !== '/profile' || user?.id === undefined) return
     let active = true
@@ -753,6 +803,7 @@ function App() {
         throw new Error(getApiMessage(body, t.accountError))
       }
       setProfile(updatedProfile)
+      setHeaderAvatar({ userId: updatedProfile.id, avatarKey: updatedProfile.avatarKey, avatarUrl: updatedProfile.avatarUrl })
       setUser((current) => current ? { ...current, displayName: updatedProfile.displayName } : current)
       setProfileSaved(true)
     } catch (error) {
@@ -779,6 +830,7 @@ function App() {
         throw new Error(getApiMessage(body, t.accountError))
       }
       setProfile(body.profile)
+      setHeaderAvatar({ userId: body.profile.id, avatarKey: body.profile.avatarKey, avatarUrl: body.profile.avatarUrl })
       setAvatarFile(null)
       setAvatarPreview(null)
       setProfileSaved(true)
@@ -799,6 +851,7 @@ function App() {
       const body = await response.json() as { profile?: Profile; message?: unknown }
       if (!response.ok || !body.profile) throw new Error(getApiMessage(body, t.accountError))
       setProfile(body.profile)
+      setHeaderAvatar({ userId: body.profile.id, avatarKey: body.profile.avatarKey, avatarUrl: body.profile.avatarUrl })
       setAvatarFile(null)
       setAvatarPreview(null)
     } catch (error) {
@@ -1005,8 +1058,41 @@ function App() {
     }
   }
 
+  const publishSiteDesign = async () => {
+    setPublishingSiteDesign(true)
+    setSiteDesignError('')
+    setSiteDesignNotice('')
+    try {
+      const response = await fetch('/api/admin/design', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(siteDesign),
+      })
+      const body = await response.json() as { design?: unknown; message?: unknown }
+      if (!response.ok || !isSiteDesign(body.design)) {
+        throw new Error(getApiMessage(body, language === 'ar' ? 'تعذّر نشر التصميم.' : 'Could not publish the design.'))
+      }
+      setSiteDesign(body.design)
+      setPublishedSiteDesign(body.design)
+      setSiteDesignNotice(language === 'ar' ? 'تم نشر التصميم لكل زوار الموقع.' : 'The design is now published for all visitors.')
+    } catch (error) {
+      setSiteDesignError(error instanceof Error ? error.message : (language === 'ar' ? 'تعذّر نشر التصميم.' : 'Could not publish the design.'))
+    } finally {
+      setPublishingSiteDesign(false)
+    }
+  }
+
+  const discardSiteDesignPreview = () => {
+    setSiteDesign(publishedSiteDesign)
+    setSiteDesignEditing(false)
+    setSiteDesignError('')
+    setSiteDesignNotice('')
+  }
+
   return (
     <main className="site-shell" dir={language === 'ar' ? 'rtl' : 'ltr'} data-theme={theme} data-page={path} style={shellStyle}>
+      <style>{siteDesignCss(siteDesign)}</style>
       <header className="topbar">
         <a className="brand" href="/" aria-label="AGRI BATTLE" onClick={(event) => {
           event.preventDefault()
@@ -1030,7 +1116,20 @@ function App() {
         <div className="top-actions">
           {user ? (
             <>
-              <button className="signed-in-name profile-open" onClick={() => void openProfile()}>{user.displayName}</button>
+              <button
+                className="profile-avatar-button profile-open"
+                onClick={() => void openProfile()}
+                aria-label={language === 'ar' ? `الملف الشخصي لـ ${user.displayName}` : `${user.displayName}'s profile`}
+                title={user.displayName}
+              >
+                {headerAvatar?.userId === user.id && headerAvatar.avatarUrl ? (
+                  <img
+                    src={headerAvatar.avatarUrl}
+                    alt=""
+                    onError={() => setHeaderAvatar((current) => current ? { ...current, avatarUrl: null } : null)}
+                  />
+                ) : avatarOptions.find((option) => option.key === (headerAvatar?.userId === user.id ? headerAvatar.avatarKey : undefined))?.icon ?? '🌿'}
+              </button>
               <button className="button button-quiet login-button" onClick={() => void logout()}>{t.logout}</button>
             </>
           ) : (
@@ -1450,6 +1549,11 @@ function App() {
             user={user}
             onLogin={() => openAccount('login')}
             onNavigate={navigate}
+            onStartSiteDesign={() => {
+              setSiteDesignError('')
+              setSiteDesignNotice('')
+              setSiteDesignEditing(true)
+            }}
           />
           <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} user={user} />
         </>
@@ -1589,6 +1693,21 @@ function App() {
               ) : null}
           </section>
         </div>
+      )}
+      {siteDesignEditing && user?.role === 'FOUNDER' && (
+        <SiteDesignStudio
+          design={siteDesign}
+          onChange={setSiteDesign}
+          path={path}
+          onNavigate={navigate}
+          onPublish={() => void publishSiteDesign()}
+          onDiscard={discardSiteDesignPreview}
+          publishing={publishingSiteDesign}
+          error={siteDesignError}
+          notice={siteDesignNotice}
+          onClose={discardSiteDesignPreview}
+          language={language}
+        />
       )}
 
       <aside className={`chat-widget ${chatOpen ? 'chat-widget-open' : ''}`} dir={language === 'ar' ? 'rtl' : 'ltr'}>

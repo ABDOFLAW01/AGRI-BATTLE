@@ -8,6 +8,7 @@ import {
   Headers,
   Inject,
   BadRequestException,
+  InternalServerErrorException,
   NotFoundException,
   Param,
   Patch,
@@ -47,6 +48,67 @@ const uploadExtensions = new Map<string, string>([
 ])
 
 const ONLINE_WINDOW_MS = 2 * 60 * 1000
+const SITE_DESIGN_SETTING_KEY = 'site_design_published'
+
+type SiteDesignSettings = {
+  accent: string | null
+  pageBackground: string | null
+  surface: string | null
+  text: string | null
+  buttonBackground: string | null
+  buttonText: string | null
+  buttonRadius: number | null
+  positions: Record<string, { x: number; y: number }>
+}
+
+const defaultSiteDesign: SiteDesignSettings = {
+  accent: null,
+  pageBackground: null,
+  surface: null,
+  text: null,
+  buttonBackground: null,
+  buttonText: null,
+  buttonRadius: null,
+  positions: {},
+}
+
+function isSiteDesignSelector(selector: string) {
+  return selector.length <= 2048
+    && /^\.site-shell\[data-page="\/[a-zA-Z0-9/_-]*"\](?: > [a-z][a-z0-9-]*(?:\.[a-zA-Z0-9_-]+)*(?::nth-of-type\([1-9]\d*\))?){1,32}$/.test(selector)
+}
+
+function parseSiteDesign(value: unknown): SiteDesignSettings | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const design = value as Record<string, unknown>
+  const colorKeys = ['accent', 'pageBackground', 'surface', 'text', 'buttonBackground', 'buttonText'] as const
+  if (colorKeys.some((key) => design[key] !== null
+    && (typeof design[key] !== 'string' || !/^#[\da-fA-F]{6}$/.test(design[key] as string)))) return null
+  if (design.buttonRadius !== null && (typeof design.buttonRadius !== 'number'
+    || !Number.isFinite(design.buttonRadius) || design.buttonRadius < 0 || design.buttonRadius > 40)) return null
+  if (typeof design.positions !== 'object' || design.positions === null || Array.isArray(design.positions)) return null
+
+  const entries = Object.entries(design.positions as Record<string, unknown>)
+  if (entries.length > 200) return null
+  const positions: SiteDesignSettings['positions'] = {}
+  for (const [selector, value] of entries) {
+    if (!isSiteDesignSelector(selector) || typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const position = value as Record<string, unknown>
+    if (typeof position.x !== 'number' || !Number.isFinite(position.x) || Math.abs(position.x) > 800
+      || typeof position.y !== 'number' || !Number.isFinite(position.y) || Math.abs(position.y) > 800) return null
+    positions[selector] = { x: position.x, y: position.y }
+  }
+
+  return {
+    accent: design.accent as string | null,
+    pageBackground: design.pageBackground as string | null,
+    surface: design.surface as string | null,
+    text: design.text as string | null,
+    buttonBackground: design.buttonBackground as string | null,
+    buttonText: design.buttonText as string | null,
+    buttonRadius: design.buttonRadius as number | null,
+    positions,
+  }
+}
 
 function materialsDirectory() {
   if (process.env.VERCEL) return resolve('/tmp', 'agri-battle', 'materials')
@@ -62,6 +124,49 @@ export class AdminController {
     @Inject(DatabaseService)
     private readonly database: DatabaseService,
   ) {}
+
+  @Get('design/published')
+  async getPublishedDesign() {
+    const stored = await this.database.db.prepare(
+      'SELECT value FROM system_settings WHERE key = ?',
+    ).get(SITE_DESIGN_SETTING_KEY) as { value: string } | undefined
+    if (!stored) return { design: defaultSiteDesign }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(stored.value)
+    } catch {
+      throw new InternalServerErrorException('إعدادات تصميم الموقع غير صالحة.')
+    }
+    const design = parseSiteDesign(parsed)
+    if (!design) throw new InternalServerErrorException('إعدادات تصميم الموقع غير صالحة.')
+    return { design }
+  }
+
+  @Get('design')
+  async getSiteDesign(@Headers('cookie') cookieHeader?: string) {
+    await this.requirePrimaryFounder(cookieHeader)
+    const result = await this.getPublishedDesign()
+    return result
+  }
+
+  @Patch('design')
+  async publishSiteDesign(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Body() body: unknown,
+  ) {
+    const actor = await this.requirePrimaryFounder(cookieHeader)
+    const design = parseSiteDesign(body)
+    if (!design) throw new BadRequestException('إعدادات التصميم غير صالحة.')
+    const createdAt = new Date().toISOString()
+    await this.database.db.transaction(async () => {
+      await this.database.db.prepare(`
+        INSERT INTO system_settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(SITE_DESIGN_SETTING_KEY, JSON.stringify(design))
+      await this.recordAudit(actor.id, null, 'SITE_DESIGN_PUBLISHED', 'Published website design customization.', createdAt)
+    })
+    return { success: true, design }
+  }
 
   @Get('users')
   async listUsers(@Headers('cookie') cookieHeader?: string) {
@@ -300,6 +405,17 @@ export class AdminController {
     return { messages }
   }
 
+  @Delete('chat/messages/:id/review')
+  async deleteReviewedChatMessage(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+  ) {
+    await this.requireAdmin(cookieHeader)
+    const deleted = await this.database.db.prepare('DELETE FROM chat_messages WHERE id = ?').run(messageId)
+    if (deleted.changes !== 1) throw new NotFoundException('الرسالة غير موجودة.')
+    return { success: true }
+  }
+
   @Get('ai-interactions')
   async listAiInteractions(@Headers('cookie') cookieHeader?: string) {
     await this.requireAdmin(cookieHeader)
@@ -320,6 +436,17 @@ export class AdminController {
       userEmail: row.user_email === null ? null : String(row.user_email),
     }))
     return { interactions }
+  }
+
+  @Delete('ai-interactions/:id/review')
+  async deleteReviewedAiInteraction(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') interactionId: string,
+  ) {
+    await this.requireAdmin(cookieHeader)
+    const deleted = await this.database.db.prepare('DELETE FROM ai_interactions WHERE id = ?').run(interactionId)
+    if (deleted.changes !== 1) throw new NotFoundException('التفاعل غير موجود.')
+    return { success: true }
   }
 
   @Get('exams')
@@ -722,6 +849,17 @@ export class AdminController {
       targetName: row.target_name === null ? null : String(row.target_name),
     }))
     return { entries }
+  }
+
+  @Delete('audit/:id')
+  async deleteReviewedAuditEntry(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') entryId: string,
+  ) {
+    await this.requireAdmin(cookieHeader)
+    const deleted = await this.database.db.prepare('DELETE FROM admin_audit WHERE id = ?').run(entryId)
+    if (deleted.changes !== 1) throw new NotFoundException('السجل غير موجود.')
+    return { success: true }
   }
 
   private async loadMaterials() {

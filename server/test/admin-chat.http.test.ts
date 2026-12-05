@@ -368,6 +368,43 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   })
   assert.equal(renameCofounder.status, 200)
 
+  const designUpdate = {
+    accent: '#7252d8',
+    pageBackground: null,
+    surface: null,
+    text: null,
+    buttonBackground: null,
+    buttonText: null,
+    buttonRadius: null,
+    positions: {
+      '.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)': { x: 24, y: -8 },
+    },
+  }
+  const designAccess = await fetch(`${baseUrl}/api/admin/design`, {
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(designAccess.status, 200)
+  const designPublish = await fetch(`${baseUrl}/api/admin/design`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(designUpdate),
+  })
+  assert.equal(designPublish.status, 200)
+  const publishedDesign = await fetch(`${baseUrl}/api/admin/design/published`)
+  const publishedDesignBody = await publishedDesign.json() as { design: { accent: string; positions: Record<string, { x: number; y: number }> } }
+  assert.equal(publishedDesignBody.design.accent, '#7252d8')
+  assert.equal(publishedDesignBody.design.positions['.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)'].x, 24)
+  const cofounderDesignAccess = await fetch(`${baseUrl}/api/admin/design`, {
+    headers: { Cookie: playerCookie },
+  })
+  assert.equal(cofounderDesignAccess.status, 403)
+  const invalidDesign = await fetch(`${baseUrl}/api/admin/design`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...designUpdate, positions: { 'body{color:red}': { x: 0, y: 0 } } }),
+  })
+  assert.equal(invalidDesign.status, 400)
+
   const cofounderCannotPromote = await fetch(`${baseUrl}/api/admin/founders`, {
     method: 'PATCH',
     headers: { Cookie: playerCookie, 'Content-Type': 'application/json' },
@@ -645,6 +682,7 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     'MATERIAL_FILE_UPLOADED',
     'MATERIAL_PUBLISHED',
     'QUESTION_CREATED',
+    'SITE_DESIGN_PUBLISHED',
   ]) assert.ok(auditActions.has(action), `Missing audit action ${action}`)
 
   const adminList = await fetch(`${baseUrl}/api/admin/users`, {
@@ -690,4 +728,57 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     body: JSON.stringify({ content: 'This is the thirty-first message.' }),
   })
   assert.equal(rateLimited.status, 429)
+
+  const chatsBeforeReviewDelete = await fetch(`${baseUrl}/api/admin/chat/messages`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const chatsBeforeReviewDeleteBody = await chatsBeforeReviewDelete.json() as { messages: Array<{ id: string }> }
+  assert.ok(chatsBeforeReviewDeleteBody.messages.some((message) => message.id === sentBody.message.id))
+  const deniedReviewDelete = await fetch(`${baseUrl}/api/admin/chat/messages/${sentBody.message.id}/review`, { method: 'DELETE' })
+  assert.equal(deniedReviewDelete.status, 401)
+  const reviewedChatDelete = await fetch(`${baseUrl}/api/admin/chat/messages/${sentBody.message.id}/review`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(reviewedChatDelete.status, 200)
+  const chatsAfterReviewDelete = await fetch(`${baseUrl}/api/admin/chat/messages`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const chatsAfterReviewDeleteBody = await chatsAfterReviewDelete.json() as { messages: Array<{ id: string }> }
+  assert.equal(chatsAfterReviewDeleteBody.messages.length, chatsBeforeReviewDeleteBody.messages.length - 1)
+  assert.equal(chatsAfterReviewDeleteBody.messages.some((message) => message.id === sentBody.message.id), false)
+
+  const aiBeforeReviewDelete = await fetch(`${baseUrl}/api/admin/ai-interactions`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const aiBeforeReviewDeleteBody = await aiBeforeReviewDelete.json() as { interactions: Array<{ id: string; question: string }> }
+  const photosynthesisInteraction = aiBeforeReviewDeleteBody.interactions.find((interaction) => interaction.question === 'Explain photosynthesis.')
+  assert.ok(photosynthesisInteraction)
+  const reviewedAiDelete = await fetch(`${baseUrl}/api/admin/ai-interactions/${photosynthesisInteraction.id}/review`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(reviewedAiDelete.status, 200)
+  const aiAfterReviewDelete = await fetch(`${baseUrl}/api/admin/ai-interactions`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const aiAfterReviewDeleteBody = await aiAfterReviewDelete.json() as { interactions: Array<{ id: string }> }
+  assert.equal(aiAfterReviewDeleteBody.interactions.some((interaction) => interaction.id === photosynthesisInteraction.id), false)
+
+  const auditBeforeReviewDelete = await fetch(`${baseUrl}/api/admin/audit`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const auditBeforeReviewDeleteBody = await auditBeforeReviewDelete.json() as { entries: Array<{ id: string; action: string }> }
+  const reviewedAuditEntry = auditBeforeReviewDeleteBody.entries.find((entry) => entry.action === 'SITE_DESIGN_PUBLISHED')
+  assert.ok(reviewedAuditEntry)
+  const reviewedAuditDelete = await fetch(`${baseUrl}/api/admin/audit/${reviewedAuditEntry.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(reviewedAuditDelete.status, 200)
+  const auditAfterReviewDelete = await fetch(`${baseUrl}/api/admin/audit`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const auditAfterReviewDeleteBody = await auditAfterReviewDelete.json() as { entries: Array<{ id: string }> }
+  assert.equal(auditAfterReviewDeleteBody.entries.some((entry) => entry.id === reviewedAuditEntry.id), false)
 })

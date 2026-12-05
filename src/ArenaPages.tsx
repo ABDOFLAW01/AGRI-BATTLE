@@ -121,6 +121,7 @@ type PageProps = {
   user: User | null
   onLogin: () => void
   onNavigate?: (path: string) => void
+  onStartSiteDesign?: () => void
 }
 
 function messageFrom(body: unknown, fallback: string) {
@@ -293,7 +294,7 @@ function PracticePage({ language, user, onLogin }: PageProps) {
   )
 }
 
-function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
+function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, path }: PageProps) {
   const ar = language === 'ar'
   const sectionKey = path.startsWith('/admin/') ? path.slice('/admin/'.length) : 'overview'
   const adminSections = [
@@ -304,6 +305,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
     { key: 'ai', ar: 'المعلّم والذكاء الاصطناعي', en: 'AI tutor', descriptionAr: 'متابعة أسئلة المستخدمين وردود المعلّم المسجلة لمراجعة الجودة.', descriptionEn: 'Review recorded learner questions and tutor responses for quality.' },
     { key: 'materials', ar: 'المكتبة والمنهج', en: 'Learning materials', descriptionAr: 'إضافة الكتب والدروس والصور والفيديوهات ونشر محتوى المنهج.', descriptionEn: 'Add and publish books, lessons, images, and videos.' },
     { key: 'audit', ar: 'سجل الإدارة', en: 'Audit log', descriptionAr: 'مراجعة التغييرات الإدارية وأسبابها وتواريخ تنفيذها.', descriptionEn: 'Review administrative changes, reasons, and timestamps.' },
+    { key: 'design', ar: 'تصميم الموقع', en: 'Site design', descriptionAr: 'تخصيص ألوان الموقع وتحريك عناصر صفحاته ثم معاينة التعديلات ونشرها.', descriptionEn: 'Customize site colors and page element positions, preview changes, and publish them.' },
   ]
   const activeSection = adminSections.find((section) => section.key === sectionKey)
   const isOverview = !activeSection
@@ -321,6 +323,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
   const [removalReasons, setRemovalReasons] = useState<Record<string, string>>({})
   const [permanentDeleteReasons, setPermanentDeleteReasons] = useState<Record<string, string>>({})
   const [mutatingAccountId, setMutatingAccountId] = useState<string | null>(null)
+  const [mutatingReviewId, setMutatingReviewId] = useState<string | null>(null)
   const [targetDrafts, setTargetDrafts] = useState<Record<string, string>>({})
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
   const [chatRemovalReasons, setChatRemovalReasons] = useState<Record<string, string>>({})
@@ -329,6 +332,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
   const [refreshVersion, setRefreshVersion] = useState(0)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [siteDesignAccess, setSiteDesignAccess] = useState<{ userId: string; permitted: boolean; error: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const visibleAccounts = accounts.filter((account) => {
@@ -345,7 +349,13 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
     ai: aiInteractions.length,
     materials: materials.length,
     audit: auditEntries.length,
+    design: 0,
   }
+  const designAccessGranted = Boolean(user && siteDesignAccess?.userId === user.id && siteDesignAccess.permitted)
+  const designAccessError = user?.role !== 'FOUNDER'
+    ? (ar ? 'محرر التصميم متاح للمؤسس الأساسي فقط.' : 'The design editor is restricted to the primary founder.')
+    : siteDesignAccess?.userId === user.id ? siteDesignAccess.error : ''
+  const checkingDesignAccess = Boolean(user?.role === 'FOUNDER' && path.startsWith('/admin') && siteDesignAccess?.userId !== user.id)
 
   useEffect(() => {
     if (!user || (user.role !== 'FOUNDER' && user.role !== 'ADMIN')) return
@@ -411,6 +421,28 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
     })()
     return () => { active = false }
   }, [user, ar, refreshVersion])
+
+  useEffect(() => {
+    const userId = user?.id
+    if (!path.startsWith('/admin') || user?.role !== 'FOUNDER' || !userId) return
+    let active = true
+    void fetch('/api/admin/design', { credentials: 'same-origin' })
+      .then(async (response) => {
+        const body = await readBody<{ design?: unknown; message?: unknown }>(response)
+        if (!response.ok || !body.design) {
+          throw new Error(messageFrom(body, ar ? 'هذه الصفحة متاحة للمؤسس الأساسي فقط.' : 'This page is restricted to the primary founder.'))
+        }
+        if (active) setSiteDesignAccess({ userId, permitted: true, error: '' })
+      })
+      .catch((reason: unknown) => {
+        if (active) setSiteDesignAccess({
+          userId,
+          permitted: false,
+          error: reason instanceof Error ? reason.message : (ar ? 'تعذّر التحقق من صلاحية التصميم.' : 'Could not verify design permissions.'),
+        })
+      })
+    return () => { active = false }
+  }, [path, user?.id, user?.role, ar])
 
   useEffect(() => {
     if ((user?.role !== 'FOUNDER' && user?.role !== 'ADMIN') || sectionKey !== 'accounts') return
@@ -635,6 +667,36 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
       setRefreshVersion((current) => current + 1)
     } catch (reasonError) {
       setError(reasonError instanceof Error ? reasonError.message : (ar ? 'تعذّر حذف الرسالة.' : 'Could not remove message.'))
+    }
+  }
+
+  const deleteReviewedRecord = async (kind: 'chat' | 'ai' | 'audit', id: string) => {
+    const prompts = {
+      chat: ar ? 'حذف رسالة الدردشة نهائيًا من قاعدة البيانات؟' : 'Permanently delete this chat message from the database?',
+      ai: ar ? 'حذف سجل سؤال ورد المعلّم نهائيًا من قاعدة البيانات؟' : 'Permanently delete this tutor interaction from the database?',
+      audit: ar ? 'حذف سجل الإدارة نهائيًا؟ لن يمكن استعادته.' : 'Permanently delete this audit entry? It cannot be restored.',
+    }
+    if (!window.confirm(prompts[kind])) return
+    setError('')
+    setNotice('')
+    setMutatingReviewId(id)
+    const endpoints = {
+      chat: `/api/admin/chat/messages/${encodeURIComponent(id)}/review`,
+      ai: `/api/admin/ai-interactions/${encodeURIComponent(id)}/review`,
+      audit: `/api/admin/audit/${encodeURIComponent(id)}`,
+    }
+    try {
+      const response = await fetch(endpoints[kind], { method: 'DELETE', credentials: 'same-origin' })
+      const body = await readBody<{ message?: unknown }>(response)
+      if (!response.ok) throw new Error(messageFrom(body, ar ? 'تعذّر حذف السجل.' : 'Could not delete the record.'))
+      if (kind === 'chat') setChatEntries((current) => current.filter((entry) => entry.id !== id))
+      if (kind === 'ai') setAiInteractions((current) => current.filter((entry) => entry.id !== id))
+      if (kind === 'audit') setAuditEntries((current) => current.filter((entry) => entry.id !== id))
+      setNotice(ar ? 'تم حذف السجل وتحديث العداد.' : 'Record deleted and count updated.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر حذف السجل.' : 'Could not delete the record.'))
+    } finally {
+      setMutatingReviewId(null)
     }
   }
 
@@ -911,7 +973,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
       </div>
       {isOverview && (
         <div className="admin-overview-grid">
-          {adminSections.map((section) => (
+          {adminSections.filter((section) => section.key !== 'design' || designAccessGranted).map((section) => (
             <article className="admin-overview-card" key={section.key}>
               <div className="admin-overview-card-heading">
                 <h2>{ar ? section.ar : section.en}</h2>
@@ -933,7 +995,7 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
         </div>
       )}
       <nav className="admin-shortcuts" aria-label={ar ? 'أقسام لوحة الإدارة' : 'Admin sections'}>
-        {adminSections.map((section) => (
+        {adminSections.filter((section) => section.key !== 'design' || designAccessGranted).map((section) => (
           <a
             className={`button button-outline${section.key === sectionKey ? ' active' : ''}`}
             href={`/admin/${section.key}`}
@@ -1263,6 +1325,14 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
               <small>{entry.actorName}{entry.targetName ? ` → ${entry.targetName}` : ''}</small>
               <p>{entry.reason}</p>
               <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}</time>
+              <button
+                type="button"
+                className="review-delete-button"
+                disabled={mutatingReviewId === entry.id}
+                onClick={() => void deleteReviewedRecord('audit', entry.id)}
+              >
+                {mutatingReviewId === entry.id ? (ar ? 'جارٍ الحذف...' : 'Deleting...') : (ar ? 'تمت المراجعة — حذف السجل' : 'Reviewed — delete entry')}
+              </button>
             </article>
           ))}
         </section>
@@ -1296,6 +1366,14 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
                 <button className="delete-question" type="button" onClick={() => void removeChatMessage(message.id)}>{ar ? 'إزالة الرسالة' : 'Remove message'}</button>
               </div>
             )}
+            <button
+              type="button"
+              className="review-delete-button"
+              disabled={mutatingReviewId === message.id}
+              onClick={() => void deleteReviewedRecord('chat', message.id)}
+            >
+              {mutatingReviewId === message.id ? (ar ? 'جارٍ الحذف...' : 'Deleting...') : (ar ? 'تمت المراجعة — حذف نهائي' : 'Reviewed — permanently delete')}
+            </button>
           </article>
         ))}
       </section>
@@ -1318,8 +1396,31 @@ function AdminPage({ language, user, onLogin, onNavigate, path }: PageProps) {
               <small>{interaction.userName}{interaction.userEmail ? ` · ${interaction.userEmail}` : ''} · {interaction.mode === 'ai' ? 'AI' : (ar ? 'محلي' : 'Local')} · {new Date(interaction.createdAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}</small>
             </summary>
             <p>{interaction.response}</p>
+            <button
+              type="button"
+              className="review-delete-button"
+              disabled={mutatingReviewId === interaction.id}
+              onClick={() => void deleteReviewedRecord('ai', interaction.id)}
+            >
+              {mutatingReviewId === interaction.id ? (ar ? 'جارٍ الحذف...' : 'Deleting...') : (ar ? 'تمت المراجعة — حذف نهائي' : 'Reviewed — permanently delete')}
+            </button>
           </details>
         ))}
+      </section>
+
+      <section className="page-card site-design-admin-card" style={{ display: sectionKey === 'design' ? 'block' : 'none' }}>
+        <span className="page-kicker">{ar ? 'للمؤسس الأساسي فقط' : 'PRIMARY FOUNDER ONLY'}</span>
+        <h2>{ar ? 'محرر تصميم كل صفحات الموقع' : 'Site-wide design editor'}</h2>
+        <p>{ar
+          ? 'غيّر الألوان واستعرض الصفحات، ثم اختر العناصر لتحريكها. التعديلات تظهر لك كمعاينة ولا تُنشر للزوار إلا بعد ضغط زر النشر.'
+          : 'Change colors, preview pages, and select elements to move them. Changes remain a preview until you publish them for visitors.'}</p>
+        {checkingDesignAccess && <p>{ar ? 'جارٍ التحقق من صلاحية المؤسس...' : 'Checking founder permissions...'}</p>}
+        {designAccessError && <p className="form-error" role="alert">{designAccessError}</p>}
+        {designAccessGranted && (
+          <button type="button" className="button button-primary" onClick={onStartSiteDesign}>
+            {ar ? 'بدء تخصيص صفحات الموقع' : 'Start customizing site pages'}
+          </button>
+        )}
       </section>
 
       <div className="admin-panels" id="admin-materials" style={{ display: sectionKey === 'materials' ? 'grid' : 'none' }}>
