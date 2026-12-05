@@ -421,7 +421,17 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   const cofounderDesignAccess = await fetch(`${baseUrl}/api/admin/design`, {
     headers: { Cookie: playerCookie },
   })
-  assert.equal(cofounderDesignAccess.status, 403)
+  assert.equal(cofounderDesignAccess.status, 200)
+  const cofounderDesignPublish = await fetch(`${baseUrl}/api/admin/design`, {
+    method: 'PATCH',
+    headers: { Cookie: playerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...designUpdate, accent: '#4b8f52' }),
+  })
+  assert.equal(cofounderDesignPublish.status, 200)
+  const playerDesignAccess = await fetch(`${baseUrl}/api/admin/design`, {
+    headers: { Cookie: memberCookie },
+  })
+  assert.equal(playerDesignAccess.status, 403)
   const invalidDesign = await fetch(`${baseUrl}/api/admin/design`, {
     method: 'PATCH',
     headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },

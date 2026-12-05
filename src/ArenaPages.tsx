@@ -353,7 +353,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
   }
   const designAccessGranted = Boolean(user && siteDesignAccess?.userId === user.id && siteDesignAccess.permitted)
   const designAccessError = user?.role !== 'FOUNDER'
-    ? (ar ? 'محرر التصميم متاح للمؤسس الأساسي فقط.' : 'The design editor is restricted to the primary founder.')
+    ? (ar ? 'محرر التصميم متاح للمؤسسين فقط.' : 'The design editor is restricted to founders.')
     : siteDesignAccess?.userId === user.id ? siteDesignAccess.error : ''
   const checkingDesignAccess = Boolean(user?.role === 'FOUNDER' && path.startsWith('/admin') && siteDesignAccess?.userId !== user.id)
 
@@ -430,7 +430,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
       .then(async (response) => {
         const body = await readBody<{ design?: unknown; message?: unknown }>(response)
         if (!response.ok || !body.design) {
-          throw new Error(messageFrom(body, ar ? 'هذه الصفحة متاحة للمؤسس الأساسي فقط.' : 'This page is restricted to the primary founder.'))
+          throw new Error(messageFrom(body, ar ? 'هذه الصفحة متاحة للمؤسسين فقط.' : 'This page is restricted to founders.'))
         }
         if (active) setSiteDesignAccess({ userId, permitted: true, error: '' })
       })
@@ -1421,7 +1421,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
       </section>
 
       <section className="page-card site-design-admin-card" style={{ display: sectionKey === 'design' ? 'block' : 'none' }}>
-        <span className="page-kicker">{ar ? 'للمؤسس الأساسي فقط' : 'PRIMARY FOUNDER ONLY'}</span>
+        <span className="page-kicker">{ar ? 'للمؤسسين فقط' : 'FOUNDERS ONLY'}</span>
         <h2>{ar ? 'محرر تصميم كل صفحات الموقع' : 'Site-wide design editor'}</h2>
         <p>{ar
           ? 'عدّل ألوان الموقع والأزرار، ثم اختر أي عنصر لضبط ألوانه وخطه ومحاذاته وحجمه وإطاره ومسافاته وموضعه. التغييرات معاينة خاصة ولا تُنشر للزوار إلا بعد ضغط زر النشر.'

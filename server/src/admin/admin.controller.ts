@@ -212,7 +212,7 @@ export class AdminController {
 
   @Get('design')
   async getSiteDesign(@Headers('cookie') cookieHeader?: string) {
-    await this.requirePrimaryFounder(cookieHeader)
+    await this.requireFounder(cookieHeader)
     const result = await this.getPublishedDesign()
     return result
   }
@@ -222,7 +222,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Body() body: unknown,
   ) {
-    const actor = await this.requirePrimaryFounder(cookieHeader)
+    const actor = await this.requireFounder(cookieHeader)
     const design = parseSiteDesign(body)
     if (!design) throw new BadRequestException('إعدادات التصميم غير صالحة.')
     const createdAt = new Date().toISOString()
@@ -988,6 +988,14 @@ export class AdminController {
     ).get() as { value: string } | undefined
     if (user.role !== 'FOUNDER' || primaryFounder?.value !== user.id) {
       throw new ForbiddenException('إضافة مؤسسين جدد متاحة للمؤسس الأساسي فقط.')
+    }
+    return user
+  }
+
+  private async requireFounder(cookieHeader: string | undefined) {
+    const user = await this.requireAdmin(cookieHeader)
+    if (user.role !== 'FOUNDER') {
+      throw new ForbiddenException('محرر التصميم متاح للمؤسسين فقط.')
     }
     return user
   }
