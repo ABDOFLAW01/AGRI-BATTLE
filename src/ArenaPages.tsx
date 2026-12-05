@@ -1412,8 +1412,8 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
         <span className="page-kicker">{ar ? 'للمؤسس الأساسي فقط' : 'PRIMARY FOUNDER ONLY'}</span>
         <h2>{ar ? 'محرر تصميم كل صفحات الموقع' : 'Site-wide design editor'}</h2>
         <p>{ar
-          ? 'غيّر الألوان واستعرض الصفحات، ثم اختر العناصر لتحريكها. التعديلات تظهر لك كمعاينة ولا تُنشر للزوار إلا بعد ضغط زر النشر.'
-          : 'Change colors, preview pages, and select elements to move them. Changes remain a preview until you publish them for visitors.'}</p>
+          ? 'عدّل ألوان الموقع والأزرار، ثم اختر أي عنصر لضبط ألوانه وخطه ومحاذاته وحجمه وإطاره ومسافاته وموضعه. التغييرات معاينة خاصة ولا تُنشر للزوار إلا بعد ضغط زر النشر.'
+          : 'Edit site and button colors, then select an element to adjust its colors, typography, alignment, size, borders, spacing, and position. Changes stay private until you publish them.'}</p>
         {checkingDesignAccess && <p>{ar ? 'جارٍ التحقق من صلاحية المؤسس...' : 'Checking founder permissions...'}</p>}
         {designAccessError && <p className="form-error" role="alert">{designAccessError}</p>}
         {designAccessGranted && (

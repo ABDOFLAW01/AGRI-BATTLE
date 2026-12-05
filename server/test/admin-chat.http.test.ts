@@ -379,6 +379,22 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     positions: {
       '.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)': { x: 24, y: -8 },
     },
+    elements: {
+      '.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)': {
+        color: '#fefefe',
+        backgroundColor: null,
+        borderColor: null,
+        fontSize: 18,
+        fontWeight: null,
+        textAlign: null,
+        borderRadius: 8,
+        borderWidth: null,
+        padding: 12,
+        margin: null,
+        width: null,
+        opacity: 90,
+      },
+    },
   }
   const designAccess = await fetch(`${baseUrl}/api/admin/design`, {
     headers: { Cookie: primaryCookie },
@@ -391,9 +407,17 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   })
   assert.equal(designPublish.status, 200)
   const publishedDesign = await fetch(`${baseUrl}/api/admin/design/published`)
-  const publishedDesignBody = await publishedDesign.json() as { design: { accent: string; positions: Record<string, { x: number; y: number }> } }
+  const publishedDesignBody = await publishedDesign.json() as {
+    design: {
+      accent: string
+      positions: Record<string, { x: number; y: number }>
+      elements: Record<string, { color: string | null; fontSize: number | null; padding: number | null }>
+    }
+  }
   assert.equal(publishedDesignBody.design.accent, '#7252d8')
   assert.equal(publishedDesignBody.design.positions['.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)'].x, 24)
+  assert.equal(publishedDesignBody.design.elements['.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)'].fontSize, 18)
+  assert.equal(publishedDesignBody.design.elements['.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)'].padding, 12)
   const cofounderDesignAccess = await fetch(`${baseUrl}/api/admin/design`, {
     headers: { Cookie: playerCookie },
   })
@@ -404,6 +428,20 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     body: JSON.stringify({ ...designUpdate, positions: { 'body{color:red}': { x: 0, y: 0 } } }),
   })
   assert.equal(invalidDesign.status, 400)
+  const invalidElementDesign = await fetch(`${baseUrl}/api/admin/design`, {
+    method: 'PATCH',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...designUpdate,
+      elements: {
+        '.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)': {
+          ...designUpdate.elements['.site-shell[data-page="/admin/design"] > section.page-card:nth-of-type(1)'],
+          color: 'red;position:fixed',
+        },
+      },
+    }),
+  })
+  assert.equal(invalidElementDesign.status, 400)
 
   const cofounderCannotPromote = await fetch(`${baseUrl}/api/admin/founders`, {
     method: 'PATCH',

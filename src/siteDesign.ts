@@ -7,6 +7,22 @@ export type SiteDesign = {
   buttonText: string | null
   buttonRadius: number | null
   positions: Record<string, { x: number; y: number }>
+  elements: Record<string, SiteElementStyle>
+}
+
+export type SiteElementStyle = {
+  color: string | null
+  backgroundColor: string | null
+  borderColor: string | null
+  fontSize: number | null
+  fontWeight: '400' | '500' | '600' | '700' | '800' | null
+  textAlign: 'start' | 'center' | 'end' | null
+  borderRadius: number | null
+  borderWidth: number | null
+  padding: number | null
+  margin: number | null
+  width: number | null
+  opacity: number | null
 }
 
 export const DEFAULT_SITE_DESIGN: SiteDesign = {
@@ -18,6 +34,22 @@ export const DEFAULT_SITE_DESIGN: SiteDesign = {
   buttonText: null,
   buttonRadius: null,
   positions: {},
+  elements: {},
+}
+
+export const DEFAULT_SITE_ELEMENT_STYLE: SiteElementStyle = {
+  color: null,
+  backgroundColor: null,
+  borderColor: null,
+  fontSize: null,
+  fontWeight: null,
+  textAlign: null,
+  borderRadius: null,
+  borderWidth: null,
+  padding: null,
+  margin: null,
+  width: null,
+  opacity: null,
 }
 
 export function isSiteDesign(value: unknown): value is SiteDesign {
@@ -29,13 +61,35 @@ export function isSiteDesign(value: unknown): value is SiteDesign {
   if (design.buttonRadius !== null && (typeof design.buttonRadius !== 'number' || !Number.isFinite(design.buttonRadius)
     || design.buttonRadius < 0 || design.buttonRadius > 40)) return false
   if (typeof design.positions !== 'object' || design.positions === null || Array.isArray(design.positions)) return false
-  const entries = Object.entries(design.positions as Record<string, unknown>)
-  if (entries.length > 200) return false
-  return entries.every(([selector, position]) => {
+  const positions = Object.entries(design.positions as Record<string, unknown>)
+  if (positions.length > 200 || !positions.every(([selector, position]) => {
     if (!isSiteDesignSelector(selector) || typeof position !== 'object' || position === null || Array.isArray(position)) return false
     const item = position as Record<string, unknown>
     return typeof item.x === 'number' && Number.isFinite(item.x) && Math.abs(item.x) <= 800
       && typeof item.y === 'number' && Number.isFinite(item.y) && Math.abs(item.y) <= 800
+  })) return false
+  if (typeof design.elements !== 'object' || design.elements === null || Array.isArray(design.elements)) return false
+  const elements = Object.entries(design.elements as Record<string, unknown>)
+  return elements.length <= 200 && elements.every(([selector, style]) => {
+    if (!isSiteDesignSelector(selector) || typeof style !== 'object' || style === null || Array.isArray(style)) return false
+    const item = style as Record<string, unknown>
+    const styleColors = ['color', 'backgroundColor', 'borderColor']
+    if (styleColors.some((key) => item[key] !== null
+      && (typeof item[key] !== 'string' || !/^#[\da-fA-F]{6}$/.test(item[key] as string)))) return false
+    const numberRanges: Record<string, [number, number]> = {
+      fontSize: [8, 80],
+      borderRadius: [0, 40],
+      borderWidth: [0, 10],
+      padding: [0, 80],
+      margin: [0, 80],
+      width: [10, 100],
+      opacity: [0, 100],
+    }
+    if (Object.entries(numberRanges).some(([key, [min, max]]) => item[key] !== null
+      && (typeof item[key] !== 'number' || !Number.isFinite(item[key] as number)
+        || (item[key] as number) < min || (item[key] as number) > max))) return false
+    if (item.fontWeight !== null && !['400', '500', '600', '700', '800'].includes(String(item.fontWeight))) return false
+    return item.textAlign === null || ['start', 'center', 'end'].includes(String(item.textAlign))
   })
 }
 
@@ -51,6 +105,27 @@ export function siteDesignCss(design: SiteDesign) {
       && Number.isFinite(position.y) && Math.abs(position.y) <= 800)
     .map(([selector, position]) => `${selector}{translate:${position.x}px ${position.y}px}`)
     .join('\n')
+  const elements = Object.entries(design.elements ?? {})
+    .filter(([selector]) => isSiteDesignSelector(selector))
+    .map(([selector, style]) => {
+      const declarations = [
+        style.color && `color:${style.color}`,
+        style.backgroundColor && `background-color:${style.backgroundColor}`,
+        style.borderColor && `border-color:${style.borderColor}`,
+        style.fontSize !== null && `font-size:${style.fontSize}px`,
+        style.fontWeight && `font-weight:${style.fontWeight}`,
+        style.textAlign && `text-align:${style.textAlign}`,
+        style.borderRadius !== null && `border-radius:${style.borderRadius}px`,
+        style.borderWidth !== null && `border-width:${style.borderWidth}px`,
+        style.padding !== null && `padding:${style.padding}px`,
+        style.margin !== null && `margin:${style.margin}px`,
+        style.width !== null && `width:${style.width}%`,
+        style.opacity !== null && `opacity:${style.opacity / 100}`,
+      ].filter(Boolean).join(';')
+      return declarations ? `${selector}{${declarations}}` : ''
+    })
+    .filter(Boolean)
+    .join('\n')
   const declarations = [
     design.pageBackground && `--bg:${design.pageBackground}`,
     design.surface && `--surface:${design.surface}`,
@@ -64,5 +139,6 @@ export function siteDesignCss(design: SiteDesign) {
   ].filter(Boolean).join(';')
   return `${declarations ? `.site-shell{${declarations}}` : ''}
     ${buttonDeclarations ? `.site-shell button,.site-shell .button{${buttonDeclarations}}` : ''}
-    ${positions}`
+    ${positions}
+    ${elements}`
 }

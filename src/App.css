@@ -221,6 +221,12 @@
   min-height: 38px;
 }
 
+.header-download {
+  min-height: 38px;
+  padding-inline: 12px;
+  white-space: nowrap;
+}
+
 .guest-indicator {
   padding: 6px 9px;
   border: 1px solid rgba(135, 87, 242, 0.32);
@@ -2603,6 +2609,12 @@
     font-size: calc(10px * var(--ui-zoom, 1));
   }
 
+  .header-download {
+    min-height: 35px;
+    padding: 0 8px;
+    font-size: calc(9px * var(--ui-zoom, 1));
+  }
+
   .menu-toggle {
     display: grid;
   }
@@ -2928,6 +2940,44 @@
     grid-column: 1 / -1;
   }
 
+  .site-design-selected-style {
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 9px;
+    padding: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.035);
+  }
+
+  .site-design-style-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .site-design-style-grid label {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+    font-size: 11px;
+  }
+
+  .site-design-style-grid input,
+  .site-design-style-grid select {
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 7px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 5px;
+    background: #22243a;
+    color: inherit;
+  }
+
+  .site-design-style-grid input[type="range"] {
+    padding: 0;
+  }
+
   .site-design-reset-position {
     justify-self: start;
     border: 0;
@@ -2961,6 +3011,70 @@
     max-width: 720px;
     color: var(--muted);
     line-height: 1.7;
+  }
+
+  .downloads-page .page-heading > p {
+    max-width: 720px;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+
+  .downloads-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+    gap: 14px;
+  }
+
+  .download-card {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: start;
+    gap: 8px 14px;
+  }
+
+  .download-platform-icon {
+    display: grid;
+    width: 42px;
+    height: 42px;
+    grid-row: span 2;
+    place-items: center;
+    border: 1px solid rgba(135, 87, 242, 0.35);
+    border-radius: 10px;
+    color: var(--gold);
+    font-size: 22px;
+  }
+
+  .download-card h2 {
+    margin: 0 0 6px;
+    font-size: calc(17px * var(--ui-zoom, 1));
+  }
+
+  .download-card p,
+  .download-note p {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.65;
+  }
+
+  .download-card > a {
+    grid-column: 2;
+    justify-self: start;
+    color: var(--gold);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .download-note {
+    margin-top: 20px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  .download-note strong {
+    display: block;
+    margin-bottom: 6px;
   }
 
   @media (max-width: 520px) {

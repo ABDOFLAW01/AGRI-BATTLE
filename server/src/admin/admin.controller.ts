@@ -59,6 +59,20 @@ type SiteDesignSettings = {
   buttonText: string | null
   buttonRadius: number | null
   positions: Record<string, { x: number; y: number }>
+  elements: Record<string, {
+    color: string | null
+    backgroundColor: string | null
+    borderColor: string | null
+    fontSize: number | null
+    fontWeight: '400' | '500' | '600' | '700' | '800' | null
+    textAlign: 'start' | 'center' | 'end' | null
+    borderRadius: number | null
+    borderWidth: number | null
+    padding: number | null
+    margin: number | null
+    width: number | null
+    opacity: number | null
+  }>
 }
 
 const defaultSiteDesign: SiteDesignSettings = {
@@ -70,6 +84,7 @@ const defaultSiteDesign: SiteDesignSettings = {
   buttonText: null,
   buttonRadius: null,
   positions: {},
+  elements: {},
 }
 
 function isSiteDesignSelector(selector: string) {
@@ -98,6 +113,58 @@ function parseSiteDesign(value: unknown): SiteDesignSettings | null {
     positions[selector] = { x: position.x, y: position.y }
   }
 
+  const rawElements = design.elements ?? {}
+  if (typeof rawElements !== 'object' || rawElements === null || Array.isArray(rawElements)) return null
+  const elementEntries = Object.entries(rawElements as Record<string, unknown>)
+  if (elementEntries.length > 200) return null
+  const elements: SiteDesignSettings['elements'] = {}
+  const elementStyleKeys = [
+    'color', 'backgroundColor', 'borderColor', 'fontSize', 'fontWeight', 'textAlign',
+    'borderRadius', 'borderWidth', 'padding', 'margin', 'width', 'opacity',
+  ] as const
+  const styleColorKeys = ['color', 'backgroundColor', 'borderColor'] as const
+  const numberRanges: Record<string, [number, number]> = {
+    fontSize: [8, 80],
+    borderRadius: [0, 40],
+    borderWidth: [0, 10],
+    padding: [0, 80],
+    margin: [0, 80],
+    width: [10, 100],
+    opacity: [0, 100],
+  }
+  for (const [selector, value] of elementEntries) {
+    if (!isSiteDesignSelector(selector) || typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const style = value as Record<string, unknown>
+    if (Object.keys(style).some((key) => !elementStyleKeys.includes(key as typeof elementStyleKeys[number]))) return null
+    for (const key of styleColorKeys) {
+      if (style[key] !== undefined && style[key] !== null
+        && (typeof style[key] !== 'string' || !/^#[\da-fA-F]{6}$/.test(style[key] as string))) return null
+    }
+    for (const [key, [min, max]] of Object.entries(numberRanges)) {
+      if (style[key] !== undefined && style[key] !== null
+        && (typeof style[key] !== 'number' || !Number.isFinite(style[key] as number)
+          || (style[key] as number) < min || (style[key] as number) > max)) return null
+    }
+    if (style.fontWeight !== undefined && style.fontWeight !== null
+      && !['400', '500', '600', '700', '800'].includes(String(style.fontWeight))) return null
+    if (style.textAlign !== undefined && style.textAlign !== null
+      && !['start', 'center', 'end'].includes(String(style.textAlign))) return null
+    elements[selector] = {
+      color: style.color as string | null ?? null,
+      backgroundColor: style.backgroundColor as string | null ?? null,
+      borderColor: style.borderColor as string | null ?? null,
+      fontSize: style.fontSize as number | null ?? null,
+      fontWeight: style.fontWeight as SiteDesignSettings['elements'][string]['fontWeight'] ?? null,
+      textAlign: style.textAlign as SiteDesignSettings['elements'][string]['textAlign'] ?? null,
+      borderRadius: style.borderRadius as number | null ?? null,
+      borderWidth: style.borderWidth as number | null ?? null,
+      padding: style.padding as number | null ?? null,
+      margin: style.margin as number | null ?? null,
+      width: style.width as number | null ?? null,
+      opacity: style.opacity as number | null ?? null,
+    }
+  }
+
   return {
     accent: design.accent as string | null,
     pageBackground: design.pageBackground as string | null,
@@ -107,6 +174,7 @@ function parseSiteDesign(value: unknown): SiteDesignSettings | null {
     buttonText: design.buttonText as string | null,
     buttonRadius: design.buttonRadius as number | null,
     positions,
+    elements,
   }
 }
 

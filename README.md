@@ -48,11 +48,11 @@ npm run test:api
 
 ## تنزيل التطبيقات
 
-تُبنى حزم Windows وLinux عبر GitHub Actions عند إصدار وسم `app-v*`، وتُنشر ملفات التنزيل في [إصدارات GitHub](https://github.com/ABDOFLAW01/AGRI-BATTLE/releases/latest). يمكن بناء APK لـ Android بعد الموافقة الصريحة على تراخيص Android SDK من خيار التشغيل اليدوي في GitHub Actions؛ لم أقبل هذه التراخيص تلقائيًا.
+تُبنى حزم Windows وLinux عبر GitHub Actions عند إصدار وسم `app-v*`، وتُنشر ملفات التنزيل في [إصدارات GitHub](https://github.com/ABDOFLAW01/AGRI-BATTLE/releases). تشمل الحزم Windows x64 وARM64، وLinux x64 وARM64 بصيغ AppImage وDEB وRPM. يمكن بناء APK لـ Android 64-bit بعد الموافقة الصريحة على تراخيص Android SDK من خيار التشغيل اليدوي في GitHub Actions؛ لا يقبل المشروع هذه التراخيص تلقائيًا.
 
-- Windows 10/11 x64: مثبّت EXE غير موقّع رقميًا؛ قد يعرض Windows تحذير الناشر غير المعروف.
-- Linux x64: ملف AppImage وحزمة DEB.
-- Android: APK قابل للتثبيت الجانبي بمفتاح debug عند إتمام البناء الموافق عليه؛ ليس للنشر عبر Google Play، وقد يتطلب تحديثه إزالة الإصدار السابق أولًا.
+- Windows 10/11 x64 وARM64: مثبّت EXE غير موقّع رقميًا؛ قد يعرض Windows تحذير الناشر غير المعروف.
+- Linux x64 وARM64: ملفات AppImage وحزم DEB وRPM.
+- Android 64-bit: APK قابل للتثبيت الجانبي بمفتاح debug عند إتمام البناء الموافق عليه؛ ليس للنشر عبر Google Play، وقد يتطلب تحديثه إزالة الإصدار السابق أولًا.
 
 تفتح التطبيقات خدمة AGRI BATTLE المنشورة وتتطلب اتصالًا بالإنترنت. لا تُبنى نسخ Apple. يظل الموقع متاحًا أيضًا كتطبيق PWA قابل للتثبيت من Chrome أو Edge على Android وWindows وLinux؛ أما `dist` فيحتوي ملفات الموقع وليس حزم التنزيل.
 

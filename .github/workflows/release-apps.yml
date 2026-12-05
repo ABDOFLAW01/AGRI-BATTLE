@@ -56,12 +56,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: windows
+          - platform: windows-x64
             runner: windows-latest
             target: --win nsis
-          - platform: linux
+            arch: x64
+          - platform: windows-arm64
+            runner: windows-latest
+            target: --win nsis
+            arch: arm64
+          - platform: linux-x64
             runner: ubuntu-latest
-            target: --linux AppImage deb
+            target: --linux AppImage deb rpm
+            arch: x64
+          - platform: linux-arm64
+            runner: ubuntu-latest
+            target: --linux AppImage deb rpm
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
@@ -71,10 +81,13 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Install Linux package builder
-        if: matrix.platform == 'linux'
-        run: sudo gem install fpm --no-document
+        if: startsWith(matrix.platform, 'linux-')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          sudo gem install fpm --no-document
       - name: Package desktop app
-        run: npm run package:desktop -- --publish never ${{ matrix.target }} --x64
+        run: npm run package:desktop -- --publish never ${{ matrix.target }} --${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
@@ -105,9 +118,9 @@ jobs:
           tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
           body: |
             Download the file for your device:
-            - Android APK: included only when Android SDK license acceptance was explicitly selected for this run.
-            - Windows 10/11 x64: run the unsigned `.exe` installer; Windows may show an unknown-publisher warning.
-            - Linux x64: use the `.AppImage` or install the `.deb`.
+            - Android 64-bit: APK included only when Android SDK license acceptance was explicitly selected for this run.
+            - Windows x64 and ARM64: run the unsigned `.exe` installer; Windows may show an unknown-publisher warning.
+            - Linux x64 and ARM64: use the `.AppImage`, `.deb`, or `.rpm` package.
 
             These apps open the live AGRI BATTLE service and require an internet connection. Android APKs use a debug certificate; installing a newer build may require uninstalling the previous APK. No Apple builds are included.
           files: downloads/**/*

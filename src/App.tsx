@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArenaPage } from './ArenaPages'
+import { DownloadPage } from './DownloadPage'
 import { SiteDesignStudio } from './SiteDesignStudio'
 import { DEFAULT_SITE_DESIGN, isSiteDesign, siteDesignCss } from './siteDesign'
 import type { SiteDesign } from './siteDesign'
@@ -56,6 +57,7 @@ const translations = {
     navAdmin: 'الإدارة',
     navChat: 'الدردشة',
     navTutor: 'المعلّم',
+    downloadApp: 'حمّل التطبيق الآن',
     login: 'تسجيل الدخول',
     register: 'إنشاء حساب',
     enter: 'ادخل الساحة',
@@ -199,6 +201,7 @@ const translations = {
     navAdmin: 'Admin',
     navChat: 'Chat',
     navTutor: 'Tutor',
+    downloadApp: 'Download the app',
     login: 'Log in',
     register: 'Create account',
     enter: 'Enter arena',
@@ -1144,6 +1147,13 @@ function App() {
               </a>
             </>
           )}
+          <a
+            className="button button-primary header-download"
+            href="/download"
+            onClick={(event) => { event.preventDefault(); navigate('/download') }}
+          >
+            {t.downloadApp}
+          </a>
           <button
             className="utility-button"
             aria-label={theme === 'dark' ? t.themeLight : t.themeDark}
@@ -1539,6 +1549,11 @@ function App() {
           )}
         </section>
         <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} user={user} />
+        </>
+      ) : path === '/download' ? (
+        <>
+          <DownloadPage language={language} />
+          <SiteFooter language={language} slogan={t.slogan} onNavigate={navigate} user={user} />
         </>
       ) : (
         <>

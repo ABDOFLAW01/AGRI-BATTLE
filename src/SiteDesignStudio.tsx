@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { isSiteDesignSelector } from './siteDesign'
-import type { SiteDesign } from './siteDesign'
+import { DEFAULT_SITE_ELEMENT_STYLE } from './siteDesign'
+import type { SiteDesign, SiteElementStyle } from './siteDesign'
 
 type StudioProps = {
   design: SiteDesign
@@ -26,6 +27,7 @@ const pageOptions = [
   { path: '/library', ar: 'المكتبة', en: 'Library' },
   { path: '/chat', ar: 'الدردشة', en: 'Chat' },
   { path: '/assistant', ar: 'المعلّم', en: 'Tutor' },
+  { path: '/download', ar: 'تنزيل التطبيق', en: 'Downloads' },
   { path: '/profile', ar: 'الملف الشخصي', en: 'Profile' },
   { path: '/admin', ar: 'الإدارة', en: 'Admin' },
   { path: '/admin/design', ar: 'محرر التصميم', en: 'Design editor' },
@@ -69,6 +71,7 @@ export function SiteDesignStudio({
   const selectedPagePrefix = `.site-shell[data-page="${path}"] > `
   const activeSelectedSelector = selectedSelector.startsWith(selectedPagePrefix) ? selectedSelector : ''
   const selectedPosition = design.positions[activeSelectedSelector] ?? { x: 0, y: 0 }
+  const selectedStyle = { ...DEFAULT_SITE_ELEMENT_STYLE, ...design.elements[activeSelectedSelector] }
 
   useEffect(() => {
     const shell = document.querySelector<HTMLElement>('.site-shell')
@@ -136,6 +139,30 @@ export function SiteDesignStudio({
     onChange((current) => ({ ...current, [key]: value }))
   }
 
+  const updateElementStyle = <Key extends keyof SiteElementStyle,>(key: Key, value: SiteElementStyle[Key]) => {
+    if (!activeSelectedSelector) return
+    onChange((current) => ({
+      ...current,
+      elements: {
+        ...current.elements,
+        [activeSelectedSelector]: {
+          ...DEFAULT_SITE_ELEMENT_STYLE,
+          ...current.elements[activeSelectedSelector],
+          [key]: value,
+        },
+      },
+    }))
+  }
+
+  const resetSelectedStyle = () => {
+    if (!activeSelectedSelector) return
+    onChange((current) => {
+      const elements = { ...current.elements }
+      delete elements[activeSelectedSelector]
+      return { ...current, elements }
+    })
+  }
+
   const colors: Array<{ key: 'accent' | 'pageBackground' | 'surface' | 'text' | 'buttonBackground' | 'buttonText'; ar: string; en: string; fallback: string }> = [
     { key: 'accent', ar: 'اللون الرئيسي', en: 'Accent color', fallback: '#8757f2' },
     { key: 'pageBackground', ar: 'خلفية الموقع', en: 'Page background', fallback: '#111322' },
@@ -196,6 +223,65 @@ export function SiteDesignStudio({
         </button>
         {activeSelectedSelector && (
           <>
+            <section className="site-design-selected-style">
+              <strong>{ar ? 'تنسيق العنصر المحدد' : 'Selected element styling'}</strong>
+              <div className="site-design-colors">
+                {([
+                  { key: 'color', ar: 'لون النص', en: 'Text color' },
+                  { key: 'backgroundColor', ar: 'لون الخلفية', en: 'Background' },
+                  { key: 'borderColor', ar: 'لون الإطار', en: 'Border color' },
+                ] as const).map(({ key, ar: labelAr, en }) => (
+                  <label className="site-design-color" key={key}>
+                    <span>{ar ? labelAr : en}</span>
+                    <input
+                      type="color"
+                      value={selectedStyle[key] ?? '#ffffff'}
+                      onChange={(event) => updateElementStyle(key, event.target.value)}
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="site-design-style-grid">
+                <label>{ar ? 'حجم النص (px)' : 'Font size (px)'}
+                  <input type="number" min="8" max="80" value={selectedStyle.fontSize ?? ''} onChange={(event) => updateElementStyle('fontSize', event.target.value === '' ? null : Number(event.target.value))} />
+                </label>
+                <label>{ar ? 'وزن الخط' : 'Font weight'}
+                  <select value={selectedStyle.fontWeight ?? ''} onChange={(event) => updateElementStyle('fontWeight', (event.target.value || null) as SiteElementStyle['fontWeight'])}>
+                    <option value="">{ar ? 'افتراضي' : 'Default'}</option>
+                    {['400', '500', '600', '700', '800'].map((weight) => <option key={weight} value={weight}>{weight}</option>)}
+                  </select>
+                </label>
+                <label>{ar ? 'محاذاة النص' : 'Text alignment'}
+                  <select value={selectedStyle.textAlign ?? ''} onChange={(event) => updateElementStyle('textAlign', (event.target.value || null) as SiteElementStyle['textAlign'])}>
+                    <option value="">{ar ? 'افتراضي' : 'Default'}</option>
+                    <option value="start">{ar ? 'بداية السطر' : 'Start'}</option>
+                    <option value="center">{ar ? 'وسط' : 'Center'}</option>
+                    <option value="end">{ar ? 'نهاية السطر' : 'End'}</option>
+                  </select>
+                </label>
+                <label>{ar ? 'استدارة الإطار (px)' : 'Corner radius (px)'}
+                  <input type="number" min="0" max="40" value={selectedStyle.borderRadius ?? ''} onChange={(event) => updateElementStyle('borderRadius', event.target.value === '' ? null : Number(event.target.value))} />
+                </label>
+                <label>{ar ? 'سُمك الإطار (px)' : 'Border width (px)'}
+                  <input type="number" min="0" max="10" value={selectedStyle.borderWidth ?? ''} onChange={(event) => updateElementStyle('borderWidth', event.target.value === '' ? null : Number(event.target.value))} />
+                </label>
+                <label>{ar ? 'الحشو (px)' : 'Padding (px)'}
+                  <input type="number" min="0" max="80" value={selectedStyle.padding ?? ''} onChange={(event) => updateElementStyle('padding', event.target.value === '' ? null : Number(event.target.value))} />
+                </label>
+                <label>{ar ? 'الهامش (px)' : 'Margin (px)'}
+                  <input type="number" min="0" max="80" value={selectedStyle.margin ?? ''} onChange={(event) => updateElementStyle('margin', event.target.value === '' ? null : Number(event.target.value))} />
+                </label>
+                <label>{ar ? 'العرض (%)' : 'Width (%)'}
+                  <input type="number" min="10" max="100" value={selectedStyle.width ?? ''} onChange={(event) => updateElementStyle('width', event.target.value === '' ? null : Number(event.target.value))} />
+                </label>
+                <label>{ar ? `الشفافية: ${selectedStyle.opacity ?? 100}%` : `Opacity: ${selectedStyle.opacity ?? 100}%`}
+                  <input type="range" min="0" max="100" value={selectedStyle.opacity ?? 100} onChange={(event) => updateElementStyle('opacity', Number(event.target.value))} />
+                </label>
+              </div>
+              <button type="button" className="site-design-reset-position" onClick={resetSelectedStyle}>
+                {ar ? 'إعادة تنسيق العنصر' : 'Reset element styling'}
+              </button>
+            </section>
             <label>{ar ? 'الإزاحة الأفقية' : 'Horizontal offset'}
               <input type="number" min="-800" max="800" value={selectedPosition.x} onChange={(event) => onChange((current) => ({
                 ...current,
