@@ -206,7 +206,7 @@ export class ChatbotService {
     for (const [ip, window] of this.requestWindows) {
       if (window.resetAt <= now) this.requestWindows.delete(ip)
     }
-
+  
     const current = this.requestWindows.get(clientIp)
     if (current && current.count >= 60) {
       throw new HttpException(
