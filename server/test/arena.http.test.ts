@@ -73,7 +73,7 @@ test('question bank is founder-only and practice answers are server-graded', asy
       correctIndex: 0,
     }),
   })
-  assert.equal(unauthorizedCreate.status, 401)
+  assert.equal(unauthorizedCreate.status, 403)
 
   const founderResponse = await fetch(`${baseUrl}/api/auth/founder/bootstrap`, {
     method: 'POST',

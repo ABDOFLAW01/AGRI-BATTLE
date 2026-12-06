@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { AuthService } from '../auth/auth.service.js'
+import { isUserRole } from '../auth/roles.js'
 import { ChangePasswordDto, DeleteAccountDto } from '../auth/auth.dto.js'
 import { clearSessionCookie, getSessionToken } from '../auth/session-cookie.js'
 import { eraseAccountData } from '../database/account-deletion.js'
@@ -40,6 +41,7 @@ interface ProfileRow {
   avatar_file_name: string | null
   role: 'PLAYER' | 'FOUNDER'
   is_admin: boolean | number
+  staff_role: string
   created_at: string
 }
 
@@ -87,7 +89,7 @@ export class ProfileController {
     const user = await this.requireUser(cookieHeader)
     const profile = await this.database.db.prepare(`
       SELECT id, email, display_name, phone_number, bio, avatar_key,
-        avatar_file_name, role, is_admin, created_at
+        avatar_file_name, role, is_admin, staff_role, created_at
       FROM users WHERE id = ?
     `).get(user.id) as ProfileRow | undefined
     if (!profile) throw new NotFoundException('الحساب غير موجود.')
@@ -106,11 +108,13 @@ export class ProfileController {
         avatarUrl: profile.avatar_file_name
           ? `/api/profile/avatar?v=${encodeURIComponent(profile.avatar_file_name)}`
           : null,
-        role: profile.role === 'FOUNDER'
-          ? 'FOUNDER'
-          : profile.is_admin
-            ? 'ADMIN'
-            : 'PLAYER',
+        role: isUserRole(profile.staff_role)
+          ? profile.staff_role
+          : profile.role === 'FOUNDER'
+            ? 'FOUNDER'
+            : profile.is_admin
+              ? 'ADMIN_ASSISTANT'
+              : 'PLAYER',
         isPrimaryFounder: primaryFounder?.value === profile.id,
         createdAt: profile.created_at,
       },

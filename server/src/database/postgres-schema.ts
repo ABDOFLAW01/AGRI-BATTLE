@@ -11,16 +11,23 @@ CREATE TABLE IF NOT EXISTS users (
   avatar_data BYTEA,
   role TEXT NOT NULL DEFAULT 'PLAYER' CHECK (role IN ('PLAYER', 'FOUNDER')),
   is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+  staff_role TEXT NOT NULL DEFAULT 'PLAYER',
   points INTEGER NOT NULL DEFAULT 0,
   target_points INTEGER NOT NULL DEFAULT 0 CHECK (target_points >= 0),
   wins INTEGER NOT NULL DEFAULT 0,
   losses INTEGER NOT NULL DEFAULT 0,
   account_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (account_status IN ('ACTIVE', 'DELETED')),
+  suspended_until TEXT,
   deleted_at TEXT,
   deletion_reason TEXT,
   created_at TEXT NOT NULL
 );
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_role TEXT NOT NULL DEFAULT 'PLAYER';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_until TEXT;
+UPDATE users
+SET staff_role = CASE WHEN role = 'FOUNDER' THEN 'FOUNDER' WHEN is_admin THEN 'ADMIN_ASSISTANT' ELSE 'PLAYER' END
+WHERE staff_role = 'PLAYER';
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_nocase_idx ON users (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS users_display_name_nocase_idx ON users (lower(display_name));
 CREATE UNIQUE INDEX IF NOT EXISTS users_phone_number_idx ON users (phone_number) WHERE phone_number IS NOT NULL;
@@ -135,6 +142,29 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   deletion_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS chat_messages_created_idx ON chat_messages(created_at);
+CREATE TABLE IF NOT EXISTS chat_reports (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RESOLVED', 'DISMISSED')),
+  created_at TEXT NOT NULL,
+  reviewed_by TEXT REFERENCES users(id),
+  reviewed_at TEXT,
+  UNIQUE (message_id, reporter_id)
+);
+CREATE INDEX IF NOT EXISTS chat_reports_status_created_idx ON chat_reports(status, created_at DESC);
+CREATE TABLE IF NOT EXISTS user_moderation_actions (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  target_id TEXT NOT NULL REFERENCES users(id),
+  action TEXT NOT NULL CHECK (action IN ('WARNING', 'SUSPENSION', 'SUSPENSION_LIFTED')),
+  reason TEXT NOT NULL,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS user_moderation_actions_target_created_idx
+  ON user_moderation_actions(target_id, created_at DESC);
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_data BYTEA;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_type TEXT;
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS attachment_name TEXT;

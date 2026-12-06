@@ -38,7 +38,7 @@ after(async () => {
   rmSync(temporaryDirectory, { recursive: true, force: true })
 })
 
-test('founders can promote accounts, moderate chat, restore disabled users, and erase personal data', async () => {
+test('founders can appoint founder assistants, moderate chat, restore disabled users, and erase personal data', async () => {
   const primaryResponse = await fetch(`${baseUrl}/api/auth/founder/bootstrap`, {
     method: 'POST',
     headers: {
@@ -74,7 +74,7 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   assert.equal(playerResponse.status, 201)
   const playerBody = await playerResponse.json() as { user: { id: string } }
   const playerId = playerBody.user.id
-  const playerCookie = playerResponse.headers.get('set-cookie')!.split(';', 1)[0]
+  let playerCookie = playerResponse.headers.get('set-cookie')!.split(';', 1)[0]
 
   const memberResponse = await fetch(`${baseUrl}/api/auth/register`, {
     method: 'POST',
@@ -354,8 +354,17 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   const promotedSession = await fetch(`${baseUrl}/api/auth/me`, {
     headers: { Cookie: playerCookie },
   })
-  const promotedBody = await promotedSession.json() as { user: { role: string } }
-  assert.equal(promotedBody.user.role, 'FOUNDER')
+  const promotedBody = await promotedSession.json() as { user: { role: string } | null }
+  assert.equal(promotedBody.user, null)
+  const promotedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cofounder@example.test', password: 'a-strong-cofounder-password' }),
+  })
+  assert.equal(promotedLogin.status, 201)
+  playerCookie = promotedLogin.headers.get('set-cookie')!.split(';', 1)[0]
+  const promotedLoginBody = await promotedLogin.json() as { user: { role: string } }
+  assert.equal(promotedLoginBody.user.role, 'FOUNDER_ASSISTANT')
   const cofounderProfileResponse = await fetch(`${baseUrl}/api/profile/me`, {
     headers: { Cookie: playerCookie },
   })
@@ -572,6 +581,25 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     message: { id: string; attachment: { url: string; kind: string } | null }
   }
   assert.equal(audioMessageBody.message.attachment?.kind, 'audio')
+  const mp4AudioData = Buffer.from([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 0, 0, 0, 0])
+  const mp4AudioForm = new FormData()
+  mp4AudioForm.set('file', new Blob([mp4AudioData], { type: 'audio/mp4;codecs=mp4a.40.2' }), 'voice.m4a')
+  const mp4AudioResponse = await fetch(`${baseUrl}/api/chat/messages`, {
+    method: 'POST',
+    headers: { Cookie: memberCookie },
+    body: mp4AudioForm,
+  })
+  assert.equal(mp4AudioResponse.status, 201)
+  const mp4AudioBody = await mp4AudioResponse.json() as {
+    message: { attachment: { url: string; mimeType: string } | null }
+  }
+  assert.equal(mp4AudioBody.message.attachment?.mimeType, 'audio/mp4')
+  const mp4Media = await fetch(`${baseUrl}${mp4AudioBody.message.attachment?.url}`, {
+    headers: { Cookie: playerCookie },
+  })
+  assert.equal(mp4Media.status, 200)
+  assert.equal(mp4Media.headers.get('content-type'), 'audio/mp4')
+  assert.deepEqual(Buffer.from(await mp4Media.arrayBuffer()), mp4AudioData)
   const removeOwnMessage = await fetch(`${baseUrl}/api/chat/messages/${audioMessageBody.message.id}`, {
     method: 'DELETE',
     headers: { Cookie: memberCookie },
@@ -725,7 +753,7 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
     'CHAT_MESSAGE_REMOVED',
     'EXAM_CREATED',
     'EXAM_STATUS_UPDATED',
-    'FOUNDER_GRANTED',
+    'FOUNDER_ASSISTANT_GRANTED',
     'MATERIAL_CREATED',
     'MATERIAL_FILE_UPLOADED',
     'MATERIAL_PUBLISHED',
@@ -760,7 +788,7 @@ test('founders can promote accounts, moderate chat, restore disabled users, and 
   const primaryAccount = adminBody.users.find((account) => account.id === primaryId)
   assert.equal(primaryAccount?.isPrimaryFounder, true)
   assert.equal(primaryAccount?.isOnline, true)
-  assert.equal(adminBody.users.find((account) => account.id === playerId)?.role, 'FOUNDER')
+  assert.equal(adminBody.users.find((account) => account.id === playerId)?.role, 'FOUNDER_ASSISTANT')
 
   for (let index = 0; index < 30; index += 1) {
     const response = await fetch(`${baseUrl}/api/chat/messages`, {

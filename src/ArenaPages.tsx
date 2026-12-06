@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 
 type Language = 'ar' | 'en'
-type User = { id: string; displayName: string; role: 'PLAYER' | 'ADMIN' | 'FOUNDER' }
+type UserRole = 'PLAYER' | 'MODERATOR' | 'SENIOR_MODERATOR' | 'SUPERVISOR' | 'HEAD_OF_MODERATION' | 'ADMIN_ASSISTANT' | 'ARENA_LEADER' | 'FOUNDER_ASSISTANT' | 'FOUNDER'
+type User = { id: string; displayName: string; role: UserRole }
 type Question = {
   id: string
   prompt: string
@@ -12,22 +13,33 @@ type Question = {
 }
 type AdminQuestion = Question & { examId: string | null; correctIndex: number; createdAt: string }
 type AdminUserNote = { id: string; note: string; authorName: string; createdAt: string }
+type AdminModerationAction = {
+  id: string
+  action: 'WARNING' | 'SUSPENSION' | 'SUSPENSION_LIFTED'
+  reason: string
+  expiresAt: string | null
+  createdAt: string
+  actorName: string
+}
 type AdminAccount = {
   id: string
   email: string
   displayName: string
-  role: 'PLAYER' | 'ADMIN' | 'FOUNDER'
+  role: UserRole
   points: number
   targetPoints: number
   wins: number
   losses: number
   status: 'ACTIVE' | 'DELETED'
+  suspendedUntil: string | null
+  warningCount: number
   isOnline: boolean
   createdAt: string
   deletedAt: string | null
   deletionReason: string | null
   isPrimaryFounder: boolean
   notes: AdminUserNote[]
+  moderationActions: AdminModerationAction[]
 }
 type AdminExam = {
   id: string
@@ -49,6 +61,17 @@ type AdminChatEntry = {
   createdAt: string
   deleted: boolean
   deletionReason: string | null
+}
+type AdminReport = {
+  id: string
+  messageId: string
+  reason: string
+  status: 'OPEN' | 'RESOLVED' | 'DISMISSED'
+  createdAt: string
+  reporterName: string
+  senderName: string
+  messageContent: string
+  attachment: { url: string; name: string; kind: 'image' | 'audio' } | null
 }
 type AdminAiInteraction = {
   id: string
@@ -105,6 +128,7 @@ type PublicChatMessage = {
   id: string
   senderId: string
   senderName: string
+  senderAvatarUrl: string | null
   content: string
   createdAt: string
   deleted: boolean
@@ -112,8 +136,69 @@ type PublicChatMessage = {
   attachment: PublicChatAttachment | null
   editedAt: string | null
 }
+const roleLabels: Record<UserRole, { ar: string; en: string }> = {
+  PLAYER: { ar: 'لاعب', en: 'Player' },
+  MODERATOR: { ar: 'مراقب', en: 'Moderator' },
+  SENIOR_MODERATOR: { ar: 'كبير المراقبين', en: 'Senior Moderator' },
+  SUPERVISOR: { ar: 'مشرف', en: 'Supervisor' },
+  HEAD_OF_MODERATION: { ar: 'رئيس قسم الإشراف', en: 'Head of Moderation' },
+  ADMIN_ASSISTANT: { ar: 'مساعد إداري', en: 'Administrative Assistant' },
+  ARENA_LEADER: { ar: 'قائد الساحة', en: 'Arena Leader' },
+  FOUNDER_ASSISTANT: { ar: 'مساعد المؤسس', en: 'Founder Assistant' },
+  FOUNDER: { ar: 'المؤسس', en: 'Founder' },
+}
+const roleLevels: Record<UserRole, number> = {
+  PLAYER: 0,
+  MODERATOR: 1,
+  SENIOR_MODERATOR: 2,
+  SUPERVISOR: 3,
+  HEAD_OF_MODERATION: 4,
+  ADMIN_ASSISTANT: 5,
+  ARENA_LEADER: 5,
+  FOUNDER_ASSISTANT: 6,
+  FOUNDER: 7,
+}
+function canAccessAdminSection(role: UserRole, section: string) {
+  const allowed: Record<string, UserRole[]> = {
+    accounts: ['SENIOR_MODERATOR', 'SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    questions: ['ARENA_LEADER', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    exams: ['ARENA_LEADER', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    chat: ['MODERATOR', 'SENIOR_MODERATOR', 'SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    reports: ['MODERATOR', 'SENIOR_MODERATOR', 'SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    ai: ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    materials: ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    audit: ['HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'],
+    design: ['FOUNDER_ASSISTANT', 'FOUNDER'],
+  }
+  return allowed[section]?.includes(role) ?? false
+}
+const assignableRoles: Exclude<UserRole, 'FOUNDER'>[] = [
+  'PLAYER',
+  'MODERATOR',
+  'SENIOR_MODERATOR',
+  'SUPERVISOR',
+  'HEAD_OF_MODERATION',
+  'ADMIN_ASSISTANT',
+  'ARENA_LEADER',
+  'FOUNDER_ASSISTANT',
+]
+function canAssignRole(actor: UserRole, target: UserRole) {
+  if (target === 'FOUNDER' || ['PLAYER', 'MODERATOR', 'SENIOR_MODERATOR', 'SUPERVISOR'].includes(actor)) return false
+  if (target === 'FOUNDER_ASSISTANT') return actor === 'FOUNDER'
+  if (actor === 'HEAD_OF_MODERATION') return target === 'MODERATOR' || target === 'SENIOR_MODERATOR'
+  return ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(actor) && roleLevels[actor] > roleLevels[target]
+}
+function canManageRole(actor: UserRole, target: UserRole) {
+  return actor === 'FOUNDER' || roleLevels[actor] > roleLevels[target]
+}
 const MAX_CHAT_ATTACHMENT_SIZE = 2 * 1024 * 1024
-const CHAT_AUDIO_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
+const CHAT_AUDIO_TYPES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/ogg;codecs=opus',
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+]
 type PageProps = {
   path: string
   language: Language
@@ -151,6 +236,7 @@ function isPublicChatMessage(value: unknown): value is PublicChatMessage {
   return typeof message.id === 'string'
     && typeof message.senderId === 'string'
     && typeof message.senderName === 'string'
+    && (message.senderAvatarUrl === null || typeof message.senderAvatarUrl === 'string')
     && typeof message.content === 'string'
     && typeof message.createdAt === 'string'
     && typeof message.deleted === 'boolean'
@@ -302,12 +388,15 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
     { key: 'questions', ar: 'الأسئلة', en: 'Questions', descriptionAr: 'إضافة الأسئلة إلى البنك وربط السؤال بامتحان ومراجعة الأسئلة المحفوظة.', descriptionEn: 'Add questions to the bank, assign exams, and review saved questions.' },
     { key: 'exams', ar: 'الامتحانات', en: 'Exams', descriptionAr: 'إنشاء امتحان كمسودة ثم نشره أو إلغاء نشره وإدارة أسئلته.', descriptionEn: 'Create draft exams, publish or unpublish them, and manage their questions.' },
     { key: 'chat', ar: 'إشراف الدردشة', en: 'Chat moderation', descriptionAr: 'مراجعة الرسائل العامة وإزالة الرسائل المخالفة مع تسجيل سبب الإشراف.', descriptionEn: 'Review public messages and remove inappropriate content with an audit reason.' },
+    { key: 'reports', ar: 'البلاغات', en: 'Reports', descriptionAr: 'مراجعة بلاغات الأعضاء عن رسائل الدردشة واتخاذ الإجراء المناسب.', descriptionEn: 'Review member reports on chat messages and record a resolution.' },
     { key: 'ai', ar: 'المعلّم والذكاء الاصطناعي', en: 'AI tutor', descriptionAr: 'متابعة أسئلة المستخدمين وردود المعلّم المسجلة لمراجعة الجودة.', descriptionEn: 'Review recorded learner questions and tutor responses for quality.' },
     { key: 'materials', ar: 'المكتبة والمنهج', en: 'Learning materials', descriptionAr: 'إضافة الكتب والدروس والصور والفيديوهات ونشر محتوى المنهج.', descriptionEn: 'Add and publish books, lessons, images, and videos.' },
     { key: 'audit', ar: 'سجل الإدارة', en: 'Audit log', descriptionAr: 'مراجعة التغييرات الإدارية وأسبابها وتواريخ تنفيذها.', descriptionEn: 'Review administrative changes, reasons, and timestamps.' },
     { key: 'design', ar: 'تصميم الموقع', en: 'Site design', descriptionAr: 'تخصيص الألوان والخطوط والمسافات والحدود وأحجام العناصر ومواضعها ثم معاينة التعديلات ونشرها.', descriptionEn: 'Customize colors, typography, spacing, borders, element sizes and positions, then preview and publish changes.' },
   ]
   const activeSection = adminSections.find((section) => section.key === sectionKey)
+  const sectionAllowed = !activeSection || Boolean(user && canAccessAdminSection(user.role, activeSection.key))
+  const availableSections = adminSections.filter((section) => user && canAccessAdminSection(user.role, section.key))
   const isOverview = !activeSection
   const navigateAdmin = (nextPath: string) => {
     if (onNavigate) onNavigate(nextPath)
@@ -318,6 +407,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
   const [auditEntries, setAuditEntries] = useState<AdminAuditEntry[]>([])
   const [exams, setExams] = useState<AdminExam[]>([])
   const [chatEntries, setChatEntries] = useState<AdminChatEntry[]>([])
+  const [reports, setReports] = useState<AdminReport[]>([])
   const [aiInteractions, setAiInteractions] = useState<AdminAiInteraction[]>([])
   const [materials, setMaterials] = useState<AdminMaterial[]>([])
   const [removalReasons, setRemovalReasons] = useState<Record<string, string>>({})
@@ -327,6 +417,9 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
   const [targetDrafts, setTargetDrafts] = useState<Record<string, string>>({})
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
   const [chatRemovalReasons, setChatRemovalReasons] = useState<Record<string, string>>({})
+  const [warningDrafts, setWarningDrafts] = useState<Record<string, string>>({})
+  const [suspensionDrafts, setSuspensionDrafts] = useState<Record<string, string>>({})
+  const [suspensionHoursDrafts, setSuspensionHoursDrafts] = useState<Record<string, string>>({})
   const [materialFiles, setMaterialFiles] = useState<Record<string, File | undefined>>({})
   const [accountSearch, setAccountSearch] = useState('')
   const [refreshVersion, setRefreshVersion] = useState(0)
@@ -346,38 +439,56 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
     questions: questions.length,
     exams: exams.length,
     chat: chatEntries.length,
+    reports: reports.filter((report) => report.status === 'OPEN').length,
     ai: aiInteractions.length,
     materials: materials.length,
     audit: auditEntries.length,
     design: 0,
   }
-  const designAccessGranted = Boolean(user && siteDesignAccess?.userId === user.id && siteDesignAccess.permitted)
-  const designAccessError = user?.role !== 'FOUNDER'
-    ? (ar ? 'محرر التصميم متاح للمؤسسين فقط.' : 'The design editor is restricted to founders.')
+  const canEditDesign = user?.role === 'FOUNDER' || user?.role === 'FOUNDER_ASSISTANT'
+  const canManagePoints = Boolean(user && ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canManageAccounts = Boolean(user && ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canWarnAccounts = Boolean(user && ['SENIOR_MODERATOR', 'SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canSuspendAccounts = Boolean(user && ['SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canRestoreAccounts = Boolean(user && ['SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canRemoveAccounts = Boolean(user && ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canPermanentlyDeleteAccounts = user?.role === 'FOUNDER'
+  const canDeleteChat = Boolean(user && ['SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canManageReports = Boolean(user && ['SUPERVISOR', 'HEAD_OF_MODERATION', 'ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canManageAi = Boolean(user && ['ADMIN_ASSISTANT', 'FOUNDER_ASSISTANT', 'FOUNDER'].includes(user.role))
+  const canManageAudit = user?.role === 'FOUNDER'
+  const designAccessGranted = Boolean(canEditDesign && siteDesignAccess?.userId === user?.id && siteDesignAccess.permitted)
+  const designAccessError = !canEditDesign
+    ? (ar ? 'محرر التصميم متاح للمؤسس ومساعده.' : 'The design editor is restricted to the founder and assistant.')
     : siteDesignAccess?.userId === user.id ? siteDesignAccess.error : ''
-  const checkingDesignAccess = Boolean(user?.role === 'FOUNDER' && path.startsWith('/admin') && siteDesignAccess?.userId !== user.id)
+  const checkingDesignAccess = Boolean(canEditDesign && path.startsWith('/admin') && siteDesignAccess?.userId !== user?.id)
 
   useEffect(() => {
-    if (!user || (user.role !== 'FOUNDER' && user.role !== 'ADMIN')) return
+    if (!user || user.role === 'PLAYER') return
     let active = true
     void (async () => {
       try {
+        const fetchSection = (section: string, url: string) => canAccessAdminSection(user.role, section)
+          ? fetch(url, { credentials: 'same-origin' })
+          : Promise.resolve(null)
         const [
           questionsResponse,
           usersResponse,
           auditResponse,
           examsResponse,
           chatResponse,
+          reportsResponse,
           aiResponse,
           materialsResponse,
         ] = await Promise.all([
-          fetch('/api/admin/questions', { credentials: 'same-origin' }),
-          fetch('/api/admin/users', { credentials: 'same-origin' }),
-          fetch('/api/admin/audit', { credentials: 'same-origin' }),
-          fetch('/api/admin/exams', { credentials: 'same-origin' }),
-          fetch('/api/admin/chat/messages', { credentials: 'same-origin' }),
-          fetch('/api/admin/ai-interactions', { credentials: 'same-origin' }),
-          fetch('/api/admin/materials', { credentials: 'same-origin' }),
+          fetchSection('questions', '/api/admin/questions'),
+          fetchSection('accounts', '/api/admin/users'),
+          fetchSection('audit', '/api/admin/audit'),
+          fetchSection('exams', '/api/admin/exams'),
+          fetchSection('chat', '/api/admin/chat/messages'),
+          fetchSection('reports', '/api/admin/reports'),
+          fetchSection('ai', '/api/admin/ai-interactions'),
+          fetchSection('materials', '/api/admin/materials'),
         ])
         const [
           questionBody,
@@ -385,32 +496,36 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
           auditBody,
           examBody,
           chatBody,
+          reportsBody,
           aiBody,
           materialsBody,
         ] = await Promise.all([
-          readBody<{ questions?: AdminQuestion[]; message?: unknown }>(questionsResponse),
-          readBody<{ users?: AdminAccount[]; message?: unknown }>(usersResponse),
-          readBody<{ entries?: AdminAuditEntry[]; message?: unknown }>(auditResponse),
-          readBody<{ exams?: AdminExam[]; message?: unknown }>(examsResponse),
-          readBody<{ messages?: AdminChatEntry[]; message?: unknown }>(chatResponse),
-          readBody<{ interactions?: AdminAiInteraction[]; message?: unknown }>(aiResponse),
-          readBody<{ materials?: AdminMaterial[]; message?: unknown }>(materialsResponse),
+          questionsResponse ? readBody<{ questions?: AdminQuestion[]; message?: unknown }>(questionsResponse) : null,
+          usersResponse ? readBody<{ users?: AdminAccount[]; message?: unknown }>(usersResponse) : null,
+          auditResponse ? readBody<{ entries?: AdminAuditEntry[]; message?: unknown }>(auditResponse) : null,
+          examsResponse ? readBody<{ exams?: AdminExam[]; message?: unknown }>(examsResponse) : null,
+          chatResponse ? readBody<{ messages?: AdminChatEntry[]; message?: unknown }>(chatResponse) : null,
+          reportsResponse ? readBody<{ reports?: AdminReport[]; message?: unknown }>(reportsResponse) : null,
+          aiResponse ? readBody<{ interactions?: AdminAiInteraction[]; message?: unknown }>(aiResponse) : null,
+          materialsResponse ? readBody<{ materials?: AdminMaterial[]; message?: unknown }>(materialsResponse) : null,
         ])
-        if (!questionsResponse.ok || !questionBody.questions) throw new Error(messageFrom(questionBody, ar ? 'تعذّر تحميل الأسئلة.' : 'Could not load questions.'))
-        if (!usersResponse.ok || !userBody.users) throw new Error(messageFrom(userBody, ar ? 'تعذّر تحميل الحسابات.' : 'Could not load accounts.'))
-        if (!auditResponse.ok || !auditBody.entries) throw new Error(messageFrom(auditBody, ar ? 'تعذّر تحميل سجل الإدارة.' : 'Could not load admin audit.'))
-        if (!examsResponse.ok || !examBody.exams) throw new Error(messageFrom(examBody, ar ? 'تعذّر تحميل الامتحانات.' : 'Could not load exams.'))
-        if (!chatResponse.ok || !chatBody.messages) throw new Error(messageFrom(chatBody, ar ? 'تعذّر تحميل الدردشة.' : 'Could not load chat messages.'))
-        if (!aiResponse.ok || !aiBody.interactions) throw new Error(messageFrom(aiBody, ar ? 'تعذّر تحميل ردود المساعد.' : 'Could not load assistant responses.'))
-        if (!materialsResponse.ok || !materialsBody.materials) throw new Error(messageFrom(materialsBody, ar ? 'تعذّر تحميل محتوى المنهج.' : 'Could not load course materials.'))
+        if (questionsResponse && (!questionsResponse.ok || !questionBody?.questions)) throw new Error(messageFrom(questionBody, ar ? 'تعذّر تحميل الأسئلة.' : 'Could not load questions.'))
+        if (usersResponse && (!usersResponse.ok || !userBody?.users)) throw new Error(messageFrom(userBody, ar ? 'تعذّر تحميل الحسابات.' : 'Could not load accounts.'))
+        if (auditResponse && (!auditResponse.ok || !auditBody?.entries)) throw new Error(messageFrom(auditBody, ar ? 'تعذّر تحميل سجل الإدارة.' : 'Could not load admin audit.'))
+        if (examsResponse && (!examsResponse.ok || !examBody?.exams)) throw new Error(messageFrom(examBody, ar ? 'تعذّر تحميل الامتحانات.' : 'Could not load exams.'))
+        if (chatResponse && (!chatResponse.ok || !chatBody?.messages)) throw new Error(messageFrom(chatBody, ar ? 'تعذّر تحميل الدردشة.' : 'Could not load chat messages.'))
+        if (reportsResponse && (!reportsResponse.ok || !reportsBody?.reports)) throw new Error(messageFrom(reportsBody, ar ? 'تعذّر تحميل البلاغات.' : 'Could not load reports.'))
+        if (aiResponse && (!aiResponse.ok || !aiBody?.interactions)) throw new Error(messageFrom(aiBody, ar ? 'تعذّر تحميل ردود المساعد.' : 'Could not load assistant responses.'))
+        if (materialsResponse && (!materialsResponse.ok || !materialsBody?.materials)) throw new Error(messageFrom(materialsBody, ar ? 'تعذّر تحميل محتوى المنهج.' : 'Could not load course materials.'))
         if (active) {
-          setQuestions(questionBody.questions)
-          setAccounts(userBody.users)
-          setAuditEntries(auditBody.entries)
-          setExams(examBody.exams)
-          setChatEntries(chatBody.messages)
-          setAiInteractions(aiBody.interactions)
-          setMaterials(materialsBody.materials)
+          if (questionBody?.questions) setQuestions(questionBody.questions)
+          if (userBody?.users) setAccounts(userBody.users)
+          if (auditBody?.entries) setAuditEntries(auditBody.entries)
+          if (examBody?.exams) setExams(examBody.exams)
+          if (chatBody?.messages) setChatEntries(chatBody.messages)
+          if (reportsBody?.reports) setReports(reportsBody.reports)
+          if (aiBody?.interactions) setAiInteractions(aiBody.interactions)
+          if (materialsBody?.materials) setMaterials(materialsBody.materials)
           setError('')
         }
       } catch (reason) {
@@ -424,7 +539,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
 
   useEffect(() => {
     const userId = user?.id
-    if (!path.startsWith('/admin') || user?.role !== 'FOUNDER' || !userId) return
+    if (!path.startsWith('/admin') || (user?.role !== 'FOUNDER' && user?.role !== 'FOUNDER_ASSISTANT') || !userId) return
     let active = true
     void fetch('/api/admin/design', { credentials: 'same-origin' })
       .then(async (response) => {
@@ -445,7 +560,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
   }, [path, user?.id, user?.role, ar])
 
   useEffect(() => {
-    if ((user?.role !== 'FOUNDER' && user?.role !== 'ADMIN') || sectionKey !== 'accounts') return
+    if (!user || !canAccessAdminSection(user.role, 'accounts') || sectionKey !== 'accounts') return
     let active = true
     let refreshing = false
     const refreshAccountPresence = async () => {
@@ -469,13 +584,100 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
       active = false
       window.clearInterval(timer)
     }
-  }, [user?.id, user?.role, sectionKey, ar])
+  }, [user, sectionKey, ar])
 
-  const updateAccountRole = async (account: AdminAccount, role: AdminAccount['role']) => {
+  const moderateAccount = async (event: FormEvent<HTMLFormElement>, account: AdminAccount, action: 'warning' | 'suspension') => {
+    event.preventDefault()
+    const reason = (action === 'warning' ? warningDrafts[account.id] : suspensionDrafts[account.id])?.trim() ?? ''
+    if (reason.length < 8) {
+      setError(ar ? 'اكتب سببًا من 8 أحرف على الأقل.' : 'Enter a reason of at least 8 characters.')
+      return
+    }
+    const endpoint = `/api/admin/users/${encodeURIComponent(account.id)}/${action === 'warning' ? 'warnings' : 'suspension'}`
+    const payload = action === 'warning'
+      ? { reason }
+      : { reason, durationHours: Number(suspensionHoursDrafts[account.id] ?? '24') }
+    setError('')
+    setNotice('')
+    setMutatingAccountId(account.id)
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      })
+      const body = await readBody<{ suspendedUntil?: string; message?: unknown }>(response)
+      if (!response.ok || (action === 'suspension' && !body.suspendedUntil)) {
+        throw new Error(messageFrom(body, ar ? 'تعذّر تنفيذ الإجراء.' : 'Could not apply the moderation action.'))
+      }
+      if (action === 'warning') {
+        setWarningDrafts((current) => ({ ...current, [account.id]: '' }))
+        setAccounts((current) => current.map((item) => item.id === account.id
+          ? { ...item, warningCount: item.warningCount + 1 }
+          : item))
+        setNotice(ar ? `تم توجيه إنذار إلى ${account.displayName}.` : `A warning was recorded for ${account.displayName}.`)
+      } else {
+        setSuspensionDrafts((current) => ({ ...current, [account.id]: '' }))
+        setAccounts((current) => current.map((item) => item.id === account.id
+          ? { ...item, suspendedUntil: body.suspendedUntil ?? null, isOnline: false }
+          : item))
+        setNotice(ar ? `تم إيقاف ${account.displayName} مؤقتًا وإبطال جلساته.` : `${account.displayName} was suspended and their sessions were revoked.`)
+      }
+      setRefreshVersion((current) => current + 1)
+    } catch (reasonError) {
+      setError(reasonError instanceof Error ? reasonError.message : (ar ? 'تعذّر تنفيذ الإجراء.' : 'Could not apply the moderation action.'))
+    } finally {
+      setMutatingAccountId(null)
+    }
+  }
+
+  const liftSuspension = async (account: AdminAccount) => {
+    setError('')
+    setNotice('')
+    setMutatingAccountId(account.id)
+    try {
+      const response = await fetch(`/api/admin/users/${encodeURIComponent(account.id)}/suspension`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      })
+      const body = await readBody<{ message?: unknown }>(response)
+      if (!response.ok) throw new Error(messageFrom(body, ar ? 'تعذّر رفع الإيقاف.' : 'Could not lift the suspension.'))
+      setAccounts((current) => current.map((item) => item.id === account.id ? { ...item, suspendedUntil: null } : item))
+      setNotice(ar ? 'تم رفع الإيقاف؛ يمكن للحساب تسجيل الدخول مجددًا.' : 'Suspension lifted; the user can sign in again.')
+      setRefreshVersion((current) => current + 1)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر رفع الإيقاف.' : 'Could not lift the suspension.'))
+    } finally {
+      setMutatingAccountId(null)
+    }
+  }
+
+  const reviewReport = async (report: AdminReport, status: 'RESOLVED' | 'DISMISSED') => {
+    setMutatingReviewId(report.id)
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch(`/api/admin/reports/${encodeURIComponent(report.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ status }),
+      })
+      const body = await readBody<{ message?: unknown }>(response)
+      if (!response.ok) throw new Error(messageFrom(body, ar ? 'تعذّر تحديث البلاغ.' : 'Could not update report.'))
+      setReports((current) => current.map((item) => item.id === report.id ? { ...item, status } : item))
+      setNotice(ar ? 'تم تحديث حالة البلاغ.' : 'Report status updated.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر تحديث البلاغ.' : 'Could not update report.'))
+    } finally {
+      setMutatingReviewId(null)
+    }
+  }
+
+  const updateAccountRole = async (account: AdminAccount, role: Exclude<UserRole, 'FOUNDER'>) => {
     if (account.role === role) return
-    const roleLabel = role === 'FOUNDER' ? (ar ? 'مؤسس' : 'Founder')
-      : role === 'ADMIN' ? (ar ? 'أدمن' : 'Admin')
-        : (ar ? 'لاعب' : 'Player')
+    const roleLabel = roleLabels[role][language]
     const confirmed = window.confirm(ar
       ? `هل تريد تغيير رتبة ${account.displayName} إلى ${roleLabel}؟ سيتم تسجيل الخروج من جميع أجهزته.`
       : `Change ${account.displayName}'s role to ${roleLabel}? This will sign them out of all devices.`)
@@ -490,7 +692,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
         credentials: 'same-origin',
         body: JSON.stringify({ role }),
       })
-      const body = await readBody<{ role?: AdminAccount['role']; message?: unknown }>(response)
+      const body = await readBody<{ role?: UserRole; message?: unknown }>(response)
       if (!response.ok || body.role !== role) {
         throw new Error(messageFrom(body, ar ? 'تعذّر تغيير رتبة الحساب.' : 'Could not change account role.'))
       }
@@ -936,7 +1138,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
     )
   }
 
-  if (user.role !== 'FOUNDER' && user.role !== 'ADMIN') {
+  if (user.role === 'PLAYER' || !sectionAllowed) {
     return (
       <section className="app-page">
         <div className="page-card access-card">
@@ -985,7 +1187,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
       </div>
       {isOverview && (
         <div className="admin-overview-grid">
-          {adminSections.filter((section) => section.key !== 'design' || designAccessGranted).map((section) => (
+          {availableSections.filter((section) => section.key !== 'design' || designAccessGranted).map((section) => (
             <article className="admin-overview-card" key={section.key}>
               <div className="admin-overview-card-heading">
                 <h2>{ar ? section.ar : section.en}</h2>
@@ -1007,7 +1209,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
         </div>
       )}
       <nav className="admin-shortcuts" aria-label={ar ? 'أقسام لوحة الإدارة' : 'Admin sections'}>
-        {adminSections.filter((section) => section.key !== 'design' || designAccessGranted).map((section) => (
+        {availableSections.filter((section) => section.key !== 'design' || designAccessGranted).map((section) => (
           <a
             className={`button button-outline${section.key === sectionKey ? ' active' : ''}`}
             href={`/admin/${section.key}`}
@@ -1184,46 +1386,48 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                       </td>
                       <td>
                         <span
-                          className={`admin-database-status ${account.status === 'DELETED' ? 'is-disabled' : account.isOnline ? 'is-active' : 'is-offline'}`}
+                          className={`admin-database-status ${account.status === 'DELETED' || Boolean(account.suspendedUntil && account.suspendedUntil > new Date().toISOString()) ? 'is-disabled' : account.isOnline ? 'is-active' : 'is-offline'}`}
                           title={account.status === 'ACTIVE'
                             ? (ar ? 'نشط إذا كان آخر نشاط خلال الدقيقتين الماضيتين.' : 'Online when last active within the past two minutes.')
                             : undefined}
                         >
                           {account.status === 'DELETED'
                             ? (ar ? 'معطّل' : 'Disabled')
+                            : account.suspendedUntil && account.suspendedUntil > new Date().toISOString()
+                              ? (ar ? 'موقوف مؤقتًا' : 'Suspended')
                             : account.isOnline
                               ? (ar ? 'نشط الآن' : 'Online now')
                               : (ar ? 'غير متصل' : 'Offline')}
                         </span>
-                        <small className="admin-database-role">
-                          {account.role === 'FOUNDER'
-                            ? (ar ? 'مؤسس' : 'Founder')
-                            : account.role === 'ADMIN'
-                              ? (ar ? 'أدمن' : 'Admin')
-                              : (ar ? 'لاعب' : 'Player')}
-                        </small>
-                        {account.status === 'ACTIVE' && account.id !== user.id && !account.isPrimaryFounder && (
+                        <small className="admin-database-role">{roleLabels[account.role][language]}</small>
+                        {account.status === 'ACTIVE'
+                          && account.id !== user.id
+                          && !account.isPrimaryFounder
+                          && canManageRole(user.role, account.role)
+                          && assignableRoles.some((role) => canAssignRole(user.role, role))
+                          && (
                           <select
                             className="admin-role-select"
                             aria-label={ar ? `رتبة ${account.displayName}` : `${account.displayName} role`}
                             value={account.role}
                             disabled={mutatingAccountId === account.id}
                             onChange={(event) => {
-                              const role = event.target.value
-                              if (role === 'PLAYER' || role === 'ADMIN' || role === 'FOUNDER') {
-                                void updateAccountRole(account, role)
-                              }
+                              const role = event.target.value as Exclude<UserRole, 'FOUNDER'>
+                              if (assignableRoles.includes(role) && canAssignRole(user.role, role)) void updateAccountRole(account, role)
                             }}
                           >
-                            <option value="PLAYER">{ar ? 'لاعب' : 'Player'}</option>
-                            <option value="ADMIN">{ar ? 'أدمن' : 'Admin'}</option>
-                            <option value="FOUNDER">{ar ? 'مؤسس' : 'Founder'}</option>
+                            {!assignableRoles.includes(account.role as Exclude<UserRole, 'FOUNDER'>) && (
+                              <option value={account.role}>{roleLabels[account.role][language]}</option>
+                            )}
+                            {assignableRoles
+                              .filter((role) => canAssignRole(user.role, role))
+                              .map((role) => <option value={role} key={role}>{roleLabels[role][language]}</option>)}
                           </select>
                         )}
                       </td>
                       <td className="admin-database-number">{account.points.toLocaleString(ar ? 'ar-EG' : 'en-US')}</td>
                       <td>
-                        {account.status === 'ACTIVE' ? (
+                        {account.status === 'ACTIVE' && canManagePoints ? (
                           <form className="admin-table-target" onSubmit={(event) => { event.preventDefault(); void updateTarget(account.id) }}>
                             <input
                               aria-label={ar ? `هدف نقاط ${account.displayName}` : `${account.displayName} points target`}
@@ -1241,7 +1445,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                       <td><time dateTime={account.createdAt}>{new Date(account.createdAt).toLocaleDateString(ar ? 'ar-EG' : 'en-US')}</time></td>
                       <td className="admin-database-tools">
                         <div className="admin-account-quick-actions">
-                          {account.status === 'DELETED' && account.id !== user.id && !account.isPrimaryFounder && (
+                          {canRestoreAccounts && account.status === 'DELETED' && account.id !== user.id && !account.isPrimaryFounder && (
                             <button
                               className="button button-outline admin-restore-button"
                               type="button"
@@ -1251,7 +1455,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                               {mutatingAccountId === account.id ? (ar ? 'جارٍ التحديث...' : 'Updating...') : (ar ? 'فك التعطيل' : 'Reactivate account')}
                             </button>
                           )}
-                          {account.id !== user.id && !account.isPrimaryFounder && (
+                          {canPermanentlyDeleteAccounts && account.id !== user.id && !account.isPrimaryFounder && (
                             <form
                               className="admin-permanent-delete"
                               onSubmit={(event) => {
@@ -1274,7 +1478,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                           )}
                         </div>
                         <details className="admin-account-details">
-                          <summary>{ar ? `ملاحظات وإجراءات (${account.notes.length})` : `Notes & actions (${account.notes.length})`}</summary>
+                          <summary>{ar ? `ملاحظات وإجراءات (${account.notes.length}) · إنذارات ${account.warningCount}` : `Notes & actions (${account.notes.length}) · ${account.warningCount} warnings`}</summary>
                           {account.notes.length > 0 && (
                             <div className="admin-notes">
                               <strong>{ar ? 'ملاحظات الإدارة' : 'Admin notes'}</strong>
@@ -1283,7 +1487,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                               ))}
                             </div>
                           )}
-                          {account.status === 'ACTIVE' && (
+                          {canManageAccounts && account.status === 'ACTIVE' && (
                             <form className="admin-note-form" onSubmit={(event) => { event.preventDefault(); void addAccountNote(account.id) }}>
                               <textarea
                                 aria-label={ar ? `ملاحظة عن ${account.displayName}` : `Note about ${account.displayName}`}
@@ -1299,7 +1503,83 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                           {account.status === 'DELETED' && account.deletionReason && (
                             <small>{ar ? `سبب التعطيل: ${account.deletionReason}` : `Deactivation reason: ${account.deletionReason}`}</small>
                           )}
-                          {account.status === 'ACTIVE' && account.id !== user.id && !account.isPrimaryFounder && (
+                          {account.suspendedUntil && account.suspendedUntil > new Date().toISOString() && (
+                            <small>{ar ? `الإيقاف المؤقت حتى: ${new Date(account.suspendedUntil).toLocaleString('ar-EG')}` : `Suspended until: ${new Date(account.suspendedUntil).toLocaleString('en-US')}`}</small>
+                          )}
+                          {account.moderationActions.length > 0 && (
+                            <div className="admin-notes">
+                              <strong>{ar ? 'سجل الإنذارات والإيقاف' : 'Warnings and suspensions'}</strong>
+                              {account.moderationActions.map((action) => (
+                                <p key={action.id}>
+                                  {action.action === 'WARNING'
+                                    ? (ar ? 'إنذار' : 'Warning')
+                                    : action.action === 'SUSPENSION'
+                                      ? (ar ? 'إيقاف مؤقت' : 'Suspension')
+                                      : (ar ? 'رفع إيقاف' : 'Suspension lifted')}
+                                  : {action.reason}
+                                  <small>
+                                    {action.actorName} · {new Date(action.createdAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}
+                                    {action.expiresAt ? ` · ${ar ? 'ينتهي' : 'until'} ${new Date(action.expiresAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}` : ''}
+                                  </small>
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                          {account.status === 'ACTIVE'
+                            && account.id !== user.id
+                            && !account.isPrimaryFounder
+                            && canManageRole(user.role, account.role)
+                            && canWarnAccounts && (
+                            <form className="admin-note-form" onSubmit={(event) => void moderateAccount(event, account, 'warning')}>
+                              <textarea
+                                aria-label={ar ? `سبب إنذار ${account.displayName}` : `Warning reason for ${account.displayName}`}
+                                placeholder={ar ? 'سبب الإنذار (8 أحرف على الأقل)' : 'Warning reason (8+ characters)'}
+                                minLength={8}
+                                maxLength={500}
+                                value={warningDrafts[account.id] ?? ''}
+                                onChange={(event) => setWarningDrafts((current) => ({ ...current, [account.id]: event.target.value }))}
+                              />
+                              <button className="button button-outline" type="submit" disabled={mutatingAccountId === account.id}>
+                                {ar ? 'تسجيل إنذار' : 'Record warning'}
+                              </button>
+                            </form>
+                          )}
+                          {account.status === 'ACTIVE'
+                            && account.id !== user.id
+                            && !account.isPrimaryFounder
+                            && canManageRole(user.role, account.role)
+                            && canSuspendAccounts && (
+                            account.suspendedUntil && account.suspendedUntil > new Date().toISOString() ? (
+                              <button className="button button-outline" type="button" disabled={mutatingAccountId === account.id} onClick={() => void liftSuspension(account)}>
+                                {ar ? 'رفع الإيقاف المؤقت' : 'Lift suspension'}
+                              </button>
+                            ) : (
+                              <form className="admin-note-form" onSubmit={(event) => void moderateAccount(event, account, 'suspension')}>
+                                <textarea
+                                  aria-label={ar ? `سبب إيقاف ${account.displayName}` : `Suspension reason for ${account.displayName}`}
+                                  placeholder={ar ? 'سبب الإيقاف (8 أحرف على الأقل)' : 'Suspension reason (8+ characters)'}
+                                  minLength={8}
+                                  maxLength={500}
+                                  value={suspensionDrafts[account.id] ?? ''}
+                                  onChange={(event) => setSuspensionDrafts((current) => ({ ...current, [account.id]: event.target.value }))}
+                                />
+                                <label>
+                                  {ar ? 'مدة الإيقاف بالساعات (1–720)' : 'Suspension duration in hours (1–720)'}
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={720}
+                                    value={suspensionHoursDrafts[account.id] ?? '24'}
+                                    onChange={(event) => setSuspensionHoursDrafts((current) => ({ ...current, [account.id]: event.target.value }))}
+                                  />
+                                </label>
+                                <button className="button button-outline" type="submit" disabled={mutatingAccountId === account.id}>
+                                  {ar ? 'إيقاف مؤقت' : 'Suspend temporarily'}
+                                </button>
+                              </form>
+                            )
+                          )}
+                          {canRemoveAccounts && account.status === 'ACTIVE' && account.id !== user.id && !account.isPrimaryFounder && (
                             <div className="account-removal">
                               <input
                                 aria-label={ar ? `سبب إزالة ${account.displayName}` : `Reason to remove ${account.displayName}`}
@@ -1337,14 +1617,14 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
               <small>{entry.actorName}{entry.targetName ? ` → ${entry.targetName}` : ''}</small>
               <p>{entry.reason}</p>
               <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}</time>
-              <button
+              {canManageAudit && <button
                 type="button"
                 className="review-delete-button"
                 disabled={mutatingReviewId === entry.id}
                 onClick={() => void deleteReviewedRecord('audit', entry.id)}
               >
                 {mutatingReviewId === entry.id ? (ar ? 'جارٍ الحذف...' : 'Deleting...') : (ar ? 'تمت المراجعة — حذف السجل' : 'Reviewed — delete entry')}
-              </button>
+              </button>}
             </article>
           ))}
         </section>
@@ -1366,7 +1646,7 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
             {message.deleted ? (
               message.deletionReason && <small>{ar ? `السبب: ${message.deletionReason}` : `Reason: ${message.deletionReason}`}</small>
             ) : (
-              <div className="admin-record-actions">
+              canDeleteChat && <div className="admin-record-actions">
                 <input
                   aria-label={ar ? `سبب حذف رسالة ${message.senderName}` : `Reason for removing ${message.senderName}'s message`}
                   placeholder={ar ? 'سبب الإشراف (8 أحرف على الأقل)' : 'Moderation reason (8+ characters)'}
@@ -1378,14 +1658,49 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
                 <button className="delete-question" type="button" onClick={() => void removeChatMessage(message.id)}>{ar ? 'إزالة الرسالة' : 'Remove message'}</button>
               </div>
             )}
-            <button
+            {canDeleteChat && <button
               type="button"
               className="review-delete-button"
               disabled={mutatingReviewId === message.id}
               onClick={() => void deleteReviewedRecord('chat', message.id)}
             >
               {mutatingReviewId === message.id ? (ar ? 'جارٍ الحذف...' : 'Deleting...') : (ar ? 'تمت المراجعة — حذف نهائي' : 'Reviewed — permanently delete')}
-            </button>
+            </button>}
+          </article>
+        ))}
+      </section>
+
+      <section className="page-card admin-monitor-section" id="admin-reports" style={{ display: sectionKey === 'reports' ? 'block' : 'none' }}>
+        <div className="list-heading">
+          <div>
+            <span className="page-kicker">{ar ? 'متابعة المجتمع' : 'COMMUNITY REVIEW'}</span>
+            <h2>{ar ? 'بلاغات رسائل الدردشة' : 'Chat message reports'}</h2>
+          </div>
+          <span>{reports.filter((report) => report.status === 'OPEN').length} / {reports.length}</span>
+        </div>
+        {reports.length === 0 ? <p className="empty-copy">{ar ? 'لا توجد بلاغات بعد.' : 'No reports have been submitted.'}</p> : reports.map((report) => (
+          <article className="admin-chat-record" key={report.id}>
+            <div className="admin-record-meta">
+              <strong>{report.senderName}</strong>
+              <small>{ar ? `أبلغ بواسطة ${report.reporterName}` : `Reported by ${report.reporterName}`} · {new Date(report.createdAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}</small>
+            </div>
+            <p>{report.messageContent}</p>
+            {report.attachment?.kind === 'image' && <a className="admin-material-link" href={report.attachment.url} target="_blank" rel="noreferrer">{ar ? 'عرض الصورة المبلّغ عنها' : `View reported image: ${report.attachment.name}`}</a>}
+            {report.attachment?.kind === 'audio' && <audio className="public-chat-audio" controls preload="metadata" src={report.attachment.url}>{ar ? 'المتصفح لا يدعم تشغيل الصوت.' : 'Your browser does not support audio playback.'}</audio>}
+            <small>{ar ? `سبب البلاغ: ${report.reason}` : `Report reason: ${report.reason}`}</small>
+            <span className={`admin-status ${report.status !== 'OPEN' ? 'published' : ''}`}>
+              {report.status === 'OPEN' ? (ar ? 'مفتوح' : 'Open') : report.status === 'RESOLVED' ? (ar ? 'تمت المعالجة' : 'Resolved') : (ar ? 'مرفوض' : 'Dismissed')}
+            </span>
+            {canManageReports && report.status === 'OPEN' && (
+              <div className="admin-record-actions">
+                <button className="button button-outline" type="button" disabled={mutatingReviewId === report.id} onClick={() => void reviewReport(report, 'RESOLVED')}>
+                  {ar ? 'تمت المعالجة' : 'Resolve report'}
+                </button>
+                <button className="button button-outline" type="button" disabled={mutatingReviewId === report.id} onClick={() => void reviewReport(report, 'DISMISSED')}>
+                  {ar ? 'رفض البلاغ' : 'Dismiss report'}
+                </button>
+              </div>
+            )}
           </article>
         ))}
       </section>
@@ -1408,14 +1723,14 @@ function AdminPage({ language, user, onLogin, onNavigate, onStartSiteDesign, pat
               <small>{interaction.userName}{interaction.userEmail ? ` · ${interaction.userEmail}` : ''} · {interaction.mode === 'ai' ? 'AI' : (ar ? 'محلي' : 'Local')} · {new Date(interaction.createdAt).toLocaleString(ar ? 'ar-EG' : 'en-US')}</small>
             </summary>
             <p>{interaction.response}</p>
-            <button
+            {canManageAi && <button
               type="button"
               className="review-delete-button"
               disabled={mutatingReviewId === interaction.id}
               onClick={() => void deleteReviewedRecord('ai', interaction.id)}
             >
               {mutatingReviewId === interaction.id ? (ar ? 'جارٍ الحذف...' : 'Deleting...') : (ar ? 'تمت المراجعة — حذف نهائي' : 'Reviewed — permanently delete')}
-            </button>
+            </button>}
           </details>
         ))}
       </section>
@@ -1862,7 +2177,11 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
   const [recording, setRecording] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
+  const [reportingId, setReportingId] = useState<string | null>(null)
+  const [reportDraft, setReportDraft] = useState('')
+  const [feedback, setFeedback] = useState('')
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null)
+  const [photoViewer, setPhotoViewer] = useState<{ src: string; alt: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -1899,6 +2218,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
               const next = nextMessages[index]
               return message.id === next.id
                 && message.senderName === next.senderName
+                && message.senderAvatarUrl === next.senderAvatarUrl
                 && message.content === next.content
                 && message.createdAt === next.createdAt
                 && message.deleted === next.deleted
@@ -1994,8 +2314,22 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
       recordingStreamRef.current = stream
       recorderRef.current = recorder
       chunksRef.current = []
+      let failed = false
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) chunksRef.current.push(event.data)
+      }
+      recorder.onerror = () => {
+        failed = true
+        chunksRef.current = []
+        stream?.getTracks().forEach((track) => track.stop())
+        recordingStreamRef.current = null
+        recorderRef.current = null
+        if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current)
+        recordingTimerRef.current = null
+        if (mountedRef.current) {
+          setRecording(false)
+          setError(ar ? 'حدث خطأ أثناء تسجيل الصوت. حاول مرة أخرى.' : 'Audio recording failed. Please try again.')
+        }
       }
       recorder.onstop = () => {
         stream?.getTracks().forEach((track) => track.stop())
@@ -2003,6 +2337,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
         recorderRef.current = null
         if (recordingTimerRef.current !== null) window.clearTimeout(recordingTimerRef.current)
         recordingTimerRef.current = null
+        if (failed) return
         const type = recorder.mimeType || mimeType || 'audio/webm'
         const blob = new Blob(chunksRef.current, { type })
         if (!mountedRef.current) return
@@ -2026,6 +2361,8 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
       }, 60_000)
     } catch (reason) {
       stream?.getTracks().forEach((track) => track.stop())
+      recordingStreamRef.current = null
+      recorderRef.current = null
       setRecording(false)
       setError(reason instanceof Error
         ? (ar ? `تعذّر بدء التسجيل: ${reason.message}` : `Could not start recording: ${reason.message}`)
@@ -2040,6 +2377,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
       setError(ar ? 'لا يمكن ترك الرسالة فارغة.' : 'A message cannot be empty.')
       return
     }
+
     setBusyMessageId(message.id)
     setError('')
     try {
@@ -2061,6 +2399,31 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
       setError(reason instanceof Error ? reason.message : (ar ? 'تعذّر تعديل الرسالة.' : 'Could not edit message.'))
     } finally {
       setBusyMessageId(null)
+    }
+  }
+
+  const reportMessage = async (event: FormEvent<HTMLFormElement>, message: PublicChatMessage) => {
+    event.preventDefault()
+    const reason = reportDraft.trim()
+    if (reason.length < 8) {
+      setError(ar ? 'اكتب سببًا من 8 أحرف على الأقل.' : 'Enter a reason of at least 8 characters.')
+      return
+    }
+    setError('')
+    try {
+      const response = await fetch(`/api/chat/messages/${encodeURIComponent(message.id)}/report`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ reason }),
+      })
+      const body = await readBody<{ message?: unknown }>(response)
+      if (!response.ok) throw new Error(messageFrom(body, ar ? 'تعذّر إرسال البلاغ.' : 'Could not submit report.'))
+      setReportingId(null)
+      setReportDraft('')
+      setFeedback(ar ? 'وصل البلاغ إلى فريق الإشراف.' : 'Your report was sent to the moderation team.')
+    } catch (reasonError) {
+      setError(reasonError instanceof Error ? reasonError.message : (ar ? 'تعذّر إرسال البلاغ.' : 'Could not submit report.'))
     }
   }
 
@@ -2110,7 +2473,22 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
             ) : messages.map((message) => (
               <article className={message.senderId === user.id ? 'public-chat-message mine' : 'public-chat-message'} key={message.id}>
                 <div className="public-chat-message-meta">
-                  <strong>{message.senderName}</strong>
+                  <div className="public-chat-sender">
+                    <button
+                      className="public-chat-sender-avatar"
+                      type="button"
+                      disabled={!message.senderAvatarUrl}
+                      aria-label={ar ? `تكبير صورة ${message.senderName}` : `View ${message.senderName}'s photo`}
+                      onClick={() => {
+                        if (message.senderAvatarUrl) setPhotoViewer({ src: message.senderAvatarUrl, alt: message.senderName })
+                      }}
+                    >
+                      {message.senderAvatarUrl
+                        ? <img src={message.senderAvatarUrl} alt="" loading="lazy" />
+                        : <span aria-hidden="true">🌿</span>}
+                    </button>
+                    <strong>{message.senderName}</strong>
+                  </div>
                   <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString(ar ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })}</time>
                 </div>
                 {message.deleted ? (
@@ -2138,9 +2516,14 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                   <>
                     {message.content && <p>{message.content}</p>}
                     {message.attachment?.kind === 'image' && (
-                      <a className="public-chat-image-link" href={message.attachment.url} target="_blank" rel="noreferrer">
+                      <button
+                        className="public-chat-image-link"
+                        type="button"
+                        onClick={() => setPhotoViewer({ src: message.attachment!.url, alt: message.attachment!.name })}
+                        aria-label={ar ? 'عرض الصورة بالحجم الكامل' : 'View full-size image'}
+                      >
                         <img src={message.attachment.url} alt={message.attachment.name} loading="lazy" />
-                      </a>
+                      </button>
                     )}
                     {message.attachment?.kind === 'audio' && (
                       <audio className="public-chat-audio" controls preload="metadata" src={message.attachment.url}>
@@ -2171,6 +2554,28 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                         </button>
                       </div>
                     )}
+                    {message.senderId !== user.id && (
+                      reportingId === message.id ? (
+                        <form className="public-chat-edit-form" onSubmit={(event) => void reportMessage(event, message)}>
+                          <textarea
+                            value={reportDraft}
+                            onChange={(event) => setReportDraft(event.target.value)}
+                            minLength={8}
+                            maxLength={500}
+                            required
+                            aria-label={ar ? 'سبب الإبلاغ عن الرسالة' : 'Reason for reporting this message'}
+                          />
+                          <div className="public-chat-actions">
+                            <button className="button button-outline" disabled={busyMessageId === message.id}>{ar ? 'إرسال بلاغ' : 'Submit report'}</button>
+                            <button className="button button-outline" type="button" onClick={() => setReportingId(null)}>{ar ? 'إلغاء' : 'Cancel'}</button>
+                          </div>
+                        </form>
+                      ) : (
+                        <button className="button button-outline" type="button" onClick={() => { setReportingId(message.id); setReportDraft('') }}>
+                          {ar ? 'إبلاغ عن الرسالة' : 'Report message'}
+                        </button>
+                      )
+                    )}
                   </>
                 )}
               </article>
@@ -2178,6 +2583,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
             <div ref={bottomRef} />
           </div>
           {error && <p className="form-error" role="alert">{error}</p>}
+          {feedback && <p className="quiz-feedback" role="status">{feedback}</p>}
           {selectedFile && (
             <div className="public-chat-file-preview">
               <span>{selectedFile.name} ({Math.ceil(selectedFile.size / 1024)} KB)</span>
@@ -2222,6 +2628,17 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
             <input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={2000} placeholder={ar ? 'اكتب رسالة...' : 'Write a message...'} aria-label={ar ? 'رسالة الدردشة' : 'Chat message'} />
             <button className="button button-primary" disabled={sending || recording || (!draft.trim() && !selectedFile)}>{sending ? (ar ? 'جارٍ الإرسال...' : 'Sending...') : (ar ? 'إرسال' : 'Send')}</button>
           </form>
+        </div>
+      )}
+      {photoViewer && (
+        <div className="image-viewer-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setPhotoViewer(null)
+        }}>
+          <section className="image-viewer" role="dialog" aria-modal="true" aria-label={photoViewer.alt}>
+            <button className="image-viewer-close" type="button" aria-label={ar ? 'إغلاق' : 'Close'} onClick={() => setPhotoViewer(null)}>×</button>
+            <img src={photoViewer.src} alt={photoViewer.alt} />
+            <strong>{photoViewer.alt}</strong>
+          </section>
         </div>
       )}
     </section>

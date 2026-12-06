@@ -65,12 +65,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         role TEXT NOT NULL DEFAULT 'PLAYER'
           CHECK (role IN ('PLAYER', 'FOUNDER')),
         is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+        staff_role TEXT NOT NULL DEFAULT 'PLAYER',
         points INTEGER NOT NULL DEFAULT 0,
         target_points INTEGER NOT NULL DEFAULT 0 CHECK (target_points >= 0),
         wins INTEGER NOT NULL DEFAULT 0,
         losses INTEGER NOT NULL DEFAULT 0,
         account_status TEXT NOT NULL DEFAULT 'ACTIVE'
           CHECK (account_status IN ('ACTIVE', 'DELETED')),
+        suspended_until TEXT,
         deleted_at TEXT,
         deletion_reason TEXT,
         created_at TEXT NOT NULL
@@ -204,6 +206,34 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS chat_messages_created_idx
         ON chat_messages(created_at);
 
+      CREATE TABLE IF NOT EXISTS chat_reports (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+        reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RESOLVED', 'DISMISSED')),
+        created_at TEXT NOT NULL,
+        reviewed_by TEXT REFERENCES users(id),
+        reviewed_at TEXT,
+        UNIQUE (message_id, reporter_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS chat_reports_status_created_idx
+        ON chat_reports(status, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS user_moderation_actions (
+        id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL REFERENCES users(id),
+        target_id TEXT NOT NULL REFERENCES users(id),
+        action TEXT NOT NULL CHECK (action IN ('WARNING', 'SUSPENSION', 'SUSPENSION_LIFTED')),
+        reason TEXT NOT NULL,
+        expires_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS user_moderation_actions_target_created_idx
+        ON user_moderation_actions(target_id, created_at DESC);
+
       CREATE TABLE IF NOT EXISTS admin_audit (
         id TEXT PRIMARY KEY,
         actor_id TEXT NOT NULL REFERENCES users(id),
@@ -296,6 +326,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (!userColumns.some((column) => column.name === 'account_status')) {
       sqliteDb.exec("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE'")
     }
+    if (!userColumns.some((column) => column.name === 'suspended_until')) {
+      sqliteDb.exec('ALTER TABLE users ADD COLUMN suspended_until TEXT')
+    }
     if (!userColumns.some((column) => column.name === 'deleted_at')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT')
     }
@@ -305,6 +338,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (!userColumns.some((column) => column.name === 'is_admin')) {
       sqliteDb.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1))')
     }
+    if (!userColumns.some((column) => column.name === 'staff_role')) {
+      sqliteDb.exec("ALTER TABLE users ADD COLUMN staff_role TEXT NOT NULL DEFAULT 'PLAYER'")
+    }
+    sqliteDb.exec(`
+      UPDATE users
+      SET staff_role = CASE
+        WHEN role = 'FOUNDER' THEN 'FOUNDER'
+        WHEN is_admin = 1 THEN 'ADMIN_ASSISTANT'
+        ELSE 'PLAYER'
+      END
+      WHERE staff_role = 'PLAYER'
+    `)
 
     const questionColumns = sqliteDb.prepare('PRAGMA table_info(questions)')
       .all() as Array<{ name: string }>
@@ -383,6 +428,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         DELETE FROM admin_user_notes
         WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
           OR author_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.sqliteDb!.prepare(`
+        UPDATE chat_reports SET reviewed_by = NULL
+        WHERE reviewed_by IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+      `).run()
+      this.sqliteDb!.prepare(`
+        DELETE FROM user_moderation_actions
+        WHERE actor_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
+          OR target_id IN (SELECT id FROM users WHERE email LIKE 'deleted-%@deleted.invalid')
       `).run()
       this.sqliteDb!.prepare(`
         DELETE FROM chat_messages

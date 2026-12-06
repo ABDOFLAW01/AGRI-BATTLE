@@ -10,14 +10,15 @@ import './App.css'
 
 type Language = 'ar' | 'en'
 type Theme = 'dark' | 'light'
-type ModalKind = 'guest' | 'account' | 'forgot-password' | 'reset-password' | null
+type UserRole = 'PLAYER' | 'MODERATOR' | 'SENIOR_MODERATOR' | 'SUPERVISOR' | 'HEAD_OF_MODERATION' | 'ADMIN_ASSISTANT' | 'ARENA_LEADER' | 'FOUNDER_ASSISTANT' | 'FOUNDER'
+type ModalKind = 'guest' | 'account' | 'forgot-password' | 'reset-password' | 'welcome' | null
 type AccountMode = 'login' | 'register'
 type ApiState = 'checking' | 'online' | 'offline'
 type User = {
   id: string
   email: string
   displayName: string
-  role: 'PLAYER' | 'ADMIN' | 'FOUNDER'
+  role: UserRole
   createdAt: string
 }
 type Profile = User & {
@@ -44,6 +45,21 @@ const avatarOptions = [
   { key: 'tree', icon: '🌳', labelKey: 'avatarTree' },
   { key: 'wheat', icon: '🌾', labelKey: 'avatarWheat' },
 ] as const
+const roleLabels: Record<UserRole, { ar: string; en: string }> = {
+  PLAYER: { ar: 'لاعب', en: 'Player' },
+  MODERATOR: { ar: 'مراقب', en: 'Moderator' },
+  SENIOR_MODERATOR: { ar: 'كبير المراقبين', en: 'Senior Moderator' },
+  SUPERVISOR: { ar: 'مشرف', en: 'Supervisor' },
+  HEAD_OF_MODERATION: { ar: 'رئيس قسم الإشراف', en: 'Head of Moderation' },
+  ADMIN_ASSISTANT: { ar: 'مساعد إداري', en: 'Administrative Assistant' },
+  ARENA_LEADER: { ar: 'قائد الساحة', en: 'Arena Leader' },
+  FOUNDER_ASSISTANT: { ar: 'مساعد المؤسس', en: 'Founder Assistant' },
+  FOUNDER: { ar: 'المؤسس', en: 'Founder' },
+}
+
+function roleName(role: UserRole, language: Language) {
+  return roleLabels[role][language]
+}
 
 const translations = {
   ar: {
@@ -68,6 +84,12 @@ const translations = {
     titleMiddle: 'والقمة',
     titleGold: 'مستنياك.',
     welcome: 'أهلًا بك في ساحة الأسئلة والتحديات الزراعية. تدرّب، واجه لاعبين آخرين، ونافس على المركز الأول.',
+    welcomeTitle: 'أهلاً بيك يا كبير في ساحة الأسئلة والإجابات 🔥',
+    welcomeMessage: 'جاهز تكون الأول وتركّب اللي حواليك قطر 6 إلا تلت؟ أكيد أيوه!\n\nبص كده، هناك المركز الأول فاضي مستنيك تملاه 🏆',
+    memberId: 'رقم العضوية',
+    copyId: 'نسخ الرقم',
+    idCopied: 'تم نسخ رقم العضوية',
+    welcomeContinue: 'يلا بينا',
     explore: 'اكتشف الساحة',
     founderRole: 'القائد المؤسس',
     scroll: 'انزل واكتشف',
@@ -212,6 +234,12 @@ const translations = {
     titleMiddle: 'The top',
     titleGold: 'is waiting.',
     welcome: 'Welcome to AGRI BATTLE — a place for agricultural questions, practice, and fair competition. Are you ready to claim first place?',
+    welcomeTitle: 'Welcome to the AGRI BATTLE arena',
+    welcomeMessage: 'Ready to claim first place and leave everyone behind? Absolutely!\n\nFirst place is waiting for you to take it 🏆',
+    memberId: 'Member ID',
+    copyId: 'Copy ID',
+    idCopied: 'Member ID copied',
+    welcomeContinue: 'Let’s go',
     explore: 'Explore the arena',
     founderRole: 'Founder',
     scroll: 'Scroll to explore',
@@ -384,7 +412,7 @@ function SiteFooter({ language, slogan, onNavigate, user }: SiteFooterProps) {
           <h2>{language === 'ar' ? 'روابط الموقع' : 'Explore AGRI BATTLE'}</h2>
           <div className="footer-link-grid">
             {links
-              .filter((link) => link.path !== '/admin' || user?.role === 'ADMIN' || user?.role === 'FOUNDER')
+              .filter((link) => link.path !== '/admin' || (user !== null && user.role !== 'PLAYER'))
               .map((link) => (
                 <a key={link.path} href={link.path} onClick={(event) => { event.preventDefault(); onNavigate(link.path) }}>
                   {language === 'ar' ? link.ar : link.en}
@@ -406,6 +434,7 @@ function SiteFooter({ language, slogan, onNavigate, user }: SiteFooterProps) {
           </div>
           <p className="footer-developer-credit">
             {language === 'ar' ? 'تم الإنشاء بواسطة' : 'Created by'} <strong>A-TECH</strong>
+            <span className="footer-founder-credit"> · ٵ̷ ل̷ح̷د̷ِٵ̷ د̷ِو</span>
           </p>
         </section>
 
@@ -468,6 +497,8 @@ function App() {
   const [avatarFile, setAvatarFile] = useState<File | null>(null)
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
   const [savingAvatar, setSavingAvatar] = useState(false)
+  const [photoViewer, setPhotoViewer] = useState<{ src: string; alt: string } | null>(null)
+  const [memberIdCopied, setMemberIdCopied] = useState(false)
   const [founderName, setFounderName] = useState<string | null>(null)
   const [accountError, setAccountError] = useState('')
   const [submittingAccount, setSubmittingAccount] = useState(false)
@@ -654,6 +685,7 @@ function App() {
           setChatMode(summary.chatbotMode)
           setEmailRecoveryAvailable(summary.emailRecoveryAvailable)
           setUser(session.user)
+          if (session.user && !new URLSearchParams(window.location.search).has('password_reset')) setModal('welcome')
           setApiState('online')
           return
         } catch {
@@ -777,6 +809,17 @@ function App() {
     setPasswordChanged(false)
     setDeleteAccountError('')
     navigate('/profile')
+  }
+
+  const copyMemberId = async () => {
+    if (!profile) return
+    try {
+      await navigator.clipboard.writeText(profile.id)
+      setMemberIdCopied(true)
+      window.setTimeout(() => setMemberIdCopied(false), 2000)
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : t.accountError)
+    }
   }
 
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
@@ -950,7 +993,7 @@ function App() {
       }
       setUser(body.user)
       setGuestActive(false)
-      setModal(null)
+      setModal('welcome')
       if (path === '/register' || path === '/login') navigate('/')
     } catch (error) {
       setAccountError(error instanceof Error ? error.message : t.accountError)
@@ -1113,25 +1156,28 @@ function App() {
           <a className={path === '/library' ? 'active' : ''} href="/library" onClick={(event) => { event.preventDefault(); navigate('/library') }}>{t.navLibrary}</a>
           <a className={path === '/chat' ? 'active' : ''} href="/chat" onClick={(event) => { event.preventDefault(); navigate('/chat') }}>{t.navChat}</a>
           <a className={path === '/assistant' ? 'active' : ''} href="/assistant" onClick={(event) => { event.preventDefault(); navigate('/assistant') }}>{t.navTutor}</a>
-          {(user?.role === 'FOUNDER' || user?.role === 'ADMIN') && <a className={path.startsWith('/admin') ? 'active' : ''} href="/admin" onClick={(event) => { event.preventDefault(); navigate('/admin') }}>{t.navAdmin}</a>}
+          {user && user.role !== 'PLAYER' && <a className={path.startsWith('/admin') ? 'active' : ''} href="/admin" onClick={(event) => { event.preventDefault(); navigate('/admin') }}>{t.navAdmin}</a>}
         </nav>
 
         <div className="top-actions">
           {user ? (
             <>
               <button
-                className="profile-avatar-button profile-open"
+                className="profile-user-chip profile-open"
                 onClick={() => void openProfile()}
                 aria-label={language === 'ar' ? `الملف الشخصي لـ ${user.displayName}` : `${user.displayName}'s profile`}
                 title={user.displayName}
               >
-                {headerAvatar?.userId === user.id && headerAvatar.avatarUrl ? (
-                  <img
-                    src={headerAvatar.avatarUrl}
-                    alt=""
-                    onError={() => setHeaderAvatar((current) => current ? { ...current, avatarUrl: null } : null)}
-                  />
-                ) : avatarOptions.find((option) => option.key === (headerAvatar?.userId === user.id ? headerAvatar.avatarKey : undefined))?.icon ?? '🌿'}
+                <span className="profile-avatar-button">
+                  {headerAvatar?.userId === user.id && headerAvatar.avatarUrl ? (
+                    <img
+                      src={headerAvatar.avatarUrl}
+                      alt=""
+                      onError={() => setHeaderAvatar((current) => current ? { ...current, avatarUrl: null } : null)}
+                    />
+                  ) : avatarOptions.find((option) => option.key === (headerAvatar?.userId === user.id ? headerAvatar.avatarKey : undefined))?.icon ?? '🌿'}
+                </span>
+                <span className="profile-header-name">{user.displayName}</span>
               </button>
               <button className="button button-quiet login-button" onClick={() => void logout()}>{t.logout}</button>
             </>
@@ -1356,7 +1402,7 @@ function App() {
         </div>
         <div className="page-overview-grid">
           {pageOverview
-            .filter((page) => page.path !== '/admin' || user?.role === 'ADMIN' || user?.role === 'FOUNDER')
+            .filter((page) => page.path !== '/admin' || (user !== null && user.role !== 'PLAYER'))
             .map((page) => (
               <article className="page-overview-card" key={page.path}>
                 <span className="page-overview-icon" aria-hidden="true">{page.icon}</span>
@@ -1411,7 +1457,16 @@ function App() {
             <div className="profile-page-grid">
               <section className="page-card profile-page-card">
                 <div className="profile-page-identity">
-                  <div className="profile-avatar">
+                  <button
+                    className="profile-avatar profile-avatar-viewer"
+                    type="button"
+                    onClick={() => {
+                      const photo = avatarPreview ?? profile.avatarUrl
+                      if (photo) setPhotoViewer({ src: photo, alt: profile.displayName })
+                    }}
+                    aria-label={language === 'ar' ? 'تكبير الصورة الشخصية' : 'View profile photo'}
+                    disabled={!avatarPreview && !profile.avatarUrl}
+                  >
                     {avatarPreview || profile.avatarUrl ? (
                       <img
                         src={avatarPreview ?? profile.avatarUrl ?? ''}
@@ -1419,9 +1474,9 @@ function App() {
                         onError={() => setProfile((current) => current ? { ...current, avatarUrl: null } : current)}
                       />
                     ) : avatarOptions.find((option) => option.key === profile.avatarKey)?.icon ?? '🌿'}
-                  </div>
+                  </button>
                   <div>
-                    <span className="section-kicker">{profile.role === 'FOUNDER' ? t.founderAccount : profile.role === 'ADMIN' ? (language === 'ar' ? 'أدمن' : 'Admin') : t.playerRole}</span>
+                    <span className="section-kicker">{roleName(profile.role, language)}</span>
                     <h2>{profile.displayName}</h2>
                     <small>{profile.email}</small>
                   </div>
@@ -1489,6 +1544,11 @@ function App() {
                   </label>
                   <div className="profile-meta">
                     <span>{t.joined}: {new Date(profile.createdAt).toLocaleDateString(language === 'ar' ? 'ar-EG' : 'en-US')}</span>
+                    <span className="profile-member-id"><strong>{t.memberId}</strong><code dir="ltr">{profile.id}</code>
+                      <button className="button button-outline" type="button" onClick={() => void copyMemberId()}>
+                        {memberIdCopied ? t.idCopied : t.copyId}
+                      </button>
+                    </span>
                   </div>
                   {profileError && <p className="form-error" role="alert">{profileError}</p>}
                   {profileSaved && <p className="profile-feedback" role="status">{t.profileUpdated}</p>}
@@ -1580,7 +1640,15 @@ function App() {
         }}>
           <section className="preview-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <button className="modal-close" aria-label={t.close} onClick={closeModal}>×</button>
-            {modal === 'guest' ? (
+            {modal === 'welcome' ? (
+              <>
+                <div className="modal-emblem">🏆</div>
+                <span className="section-kicker">AGRI BATTLE</span>
+                <h2 id="modal-title">{t.welcomeTitle}</h2>
+                <p className="welcome-message">{t.welcomeMessage}</p>
+                <button className="button button-primary modal-done" onClick={closeModal}>{t.welcomeContinue}</button>
+              </>
+            ) : modal === 'guest' ? (
               <>
                 <div className="modal-emblem">✓</div>
                 <span className="section-kicker">{t.guestMode}</span>
@@ -1650,6 +1718,17 @@ function App() {
                       <input name="displayName" type="text" autoComplete="nickname" minLength={2} maxLength={24} required />
                     </label>
                   )}
+                  {photoViewer && (
+                    <div className="image-viewer-backdrop" role="presentation" onMouseDown={(event) => {
+                      if (event.target === event.currentTarget) setPhotoViewer(null)
+                    }}>
+                      <section className="image-viewer" role="dialog" aria-modal="true" aria-label={photoViewer.alt}>
+                        <button className="image-viewer-close" type="button" aria-label={t.close} onClick={() => setPhotoViewer(null)}>×</button>
+                        <img src={photoViewer.src} alt={photoViewer.alt} />
+                        <strong>{photoViewer.alt}</strong>
+                      </section>
+                    </div>
+                  )}
                   {accountMode === 'register' && (
                     <label>{t.phoneNumber}
                       <input
@@ -1709,7 +1788,7 @@ function App() {
           </section>
         </div>
       )}
-      {siteDesignEditing && user?.role === 'FOUNDER' && (
+      {siteDesignEditing && (user?.role === 'FOUNDER' || user?.role === 'FOUNDER_ASSISTANT') && (
         <SiteDesignStudio
           design={siteDesign}
           onChange={setSiteDesign}

@@ -98,6 +98,7 @@ export interface AuthUser {
   id: string
   email: string
   displayName: string
-  role: 'PLAYER' | 'ADMIN' | 'FOUNDER'
+  role: UserRole
   createdAt: string
 }
+import type { UserRole } from './roles.js'

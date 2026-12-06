@@ -24,6 +24,7 @@ import type {
   FounderBootstrapDto,
   RegisterDto,
 } from './auth.dto.js'
+import { isUserRole } from './roles.js'
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000
@@ -38,6 +39,8 @@ interface UserRow {
   password_hash: string
   role: 'PLAYER' | 'FOUNDER'
   is_admin: boolean | number
+  staff_role?: string
+  suspended_until?: string | null
   created_at: string
 }
 
@@ -55,11 +58,18 @@ function normalizeEmail(email: string) {
 }
 
 function toAuthUser(row: UserRow): AuthUser {
+  const role = isUserRole(row.staff_role)
+    ? row.staff_role
+    : row.role === 'FOUNDER'
+      ? 'FOUNDER'
+      : row.is_admin
+        ? 'ADMIN_ASSISTANT'
+        : 'PLAYER'
   return {
     id: row.id,
     email: row.email,
     displayName: row.display_name,
-    role: row.role === 'FOUNDER' ? 'FOUNDER' : row.is_admin ? 'ADMIN' : 'PLAYER',
+    role,
     createdAt: row.created_at,
   }
 }
@@ -115,10 +125,13 @@ export class AuthService {
   async login(emailInput: string, password: string, clientIp = 'local') {
     this.enforceRateLimit(`login:${clientIp}`, 60, 15 * 60 * 1000)
     const email = normalizeEmail(emailInput)
+    const now = new Date().toISOString()
     const row = await this.database.db.prepare(`
-      SELECT id, email, display_name, password_hash, role, is_admin, created_at
-      FROM users WHERE email = ? AND account_status = 'ACTIVE'
-    `).get(email) as UserRow | undefined
+      SELECT id, email, display_name, password_hash, role, is_admin, staff_role, created_at, suspended_until
+      FROM users
+      WHERE email = ? AND account_status = 'ACTIVE'
+        AND (suspended_until IS NULL OR suspended_until <= ?)
+    `).get(email, now) as UserRow | undefined
 
     if (!row) {
       await derivePassword(password, Buffer.alloc(16))
@@ -204,11 +217,11 @@ export class AuthService {
     this.enforceGoogleLoginRateLimit(clientIp)
     const email = normalizeEmail(emailInput)
     const existing = await this.database.db.prepare(`
-      SELECT id, email, display_name, password_hash, role, is_admin, created_at, account_status
+      SELECT id, email, display_name, password_hash, role, is_admin, staff_role, created_at, account_status, suspended_until
       FROM users WHERE email = ?
     `).get(email) as (UserRow & { account_status: string }) | undefined
     if (existing) {
-      if (existing.account_status !== 'ACTIVE') {
+      if (existing.account_status !== 'ACTIVE' || (existing.suspended_until && existing.suspended_until > new Date().toISOString())) {
         throw new UnauthorizedException('تعذّر تسجيل الدخول بهذا الحساب.')
       }
       const token = randomBytes(32).toString('base64url')
@@ -261,11 +274,11 @@ export class AuthService {
           throw new BadRequestException('انتهت صلاحية تسجيل Google. ابدأ تسجيل الدخول مرة أخرى.')
         }
         const existing = await this.database.db.prepare(`
-          SELECT id, email, display_name, password_hash, role, is_admin, created_at, account_status
+          SELECT id, email, display_name, password_hash, role, is_admin, staff_role, created_at, account_status, suspended_until
           FROM users WHERE email = ?
         `).get(currentPending.email) as (UserRow & { account_status: string }) | undefined
         if (existing) {
-          if (existing.account_status !== 'ACTIVE') {
+          if (existing.account_status !== 'ACTIVE' || (existing.suspended_until && existing.suspended_until > new Date().toISOString())) {
             throw new UnauthorizedException('تعذّر تسجيل الدخول بهذا الحساب.')
           }
           await this.database.db.prepare('DELETE FROM google_registration_tokens WHERE token_hash = ?').run(tokenHash)
@@ -303,11 +316,12 @@ export class AuthService {
     const tokenHash = this.hashToken(token)
     const now = new Date().toISOString()
     const row = await this.database.db.prepare(`
-      SELECT u.id, u.email, u.display_name, u.password_hash, u.role, u.is_admin, u.created_at
+      SELECT u.id, u.email, u.display_name, u.password_hash, u.role, u.is_admin, u.staff_role, u.created_at, u.suspended_until
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ? AND u.account_status = 'ACTIVE'
-    `).get(tokenHash, now) as UserRow | undefined
+        AND (u.suspended_until IS NULL OR u.suspended_until <= ?)
+    `).get(tokenHash, now, now) as UserRow | undefined
 
     if (!row) return null
     await this.database.db.prepare(`
@@ -403,8 +417,8 @@ export class AuthService {
           throw new ConflictException('تم إنشاء حساب المؤسس بالفعل.')
         }
         await this.database.db.prepare(`
-          INSERT INTO users (id, email, display_name, password_hash, role, created_at)
-          VALUES (?, ?, ?, ?, 'FOUNDER', ?)
+          INSERT INTO users (id, email, display_name, password_hash, role, is_admin, staff_role, created_at)
+          VALUES (?, ?, ?, ?, 'FOUNDER', FALSE, 'FOUNDER', ?)
         `).run(id, email, displayName, passwordHash, createdAt)
         await this.database.db.prepare(`
           INSERT INTO system_settings (key, value) VALUES ('founder_user_id', ?)
@@ -445,7 +459,7 @@ export class AuthService {
     try {
       await this.database.db.transaction(async () => {
         const updated = await this.database.db.prepare(`
-          UPDATE users SET email = ?, password_hash = ?
+          UPDATE users SET email = ?, password_hash = ?, staff_role = 'FOUNDER'
           WHERE id = ? AND role = 'FOUNDER' AND account_status = 'ACTIVE'
         `).run(email, passwordHash, primaryFounder.id)
         if (updated.changes !== 1) {
@@ -513,7 +527,7 @@ export class AuthService {
 
   private async getUserById(id: string): Promise<AuthUser> {
     const row = await this.database.db.prepare(`
-      SELECT id, email, display_name, password_hash, role, is_admin, created_at
+      SELECT id, email, display_name, password_hash, role, is_admin, staff_role, created_at
       FROM users WHERE id = ?
     `).get(id) as UserRow | undefined
     if (!row) throw new Error('Registered account could not be loaded.')

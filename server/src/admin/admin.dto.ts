@@ -11,6 +11,8 @@ import {
   Min,
   MinLength,
 } from 'class-validator'
+import { STAFF_ROLES } from '../auth/roles.js'
+import type { UserRole } from '../auth/roles.js'
 
 export class AddFounderDto {
   @IsEmail()
@@ -34,8 +36,8 @@ export class UpdateAdminUserDto {
 }
 
 export class UpdateAdminUserRoleDto {
-  @IsIn(['PLAYER', 'ADMIN', 'FOUNDER'])
-  role!: 'PLAYER' | 'ADMIN' | 'FOUNDER'
+  @IsIn(STAFF_ROLES.filter((role) => role !== 'FOUNDER'))
+  role!: Exclude<UserRole, 'FOUNDER'>
 }
 
 export class AddUserNoteDto {
@@ -43,6 +45,26 @@ export class AddUserNoteDto {
   @MinLength(2)
   @MaxLength(1000)
   note!: string
+}
+
+export class UpdateChatReportDto {
+  @IsIn(['RESOLVED', 'DISMISSED'])
+  status!: 'RESOLVED' | 'DISMISSED'
+}
+
+export class ModerationReasonDto {
+  @IsString()
+  @MinLength(8)
+  @MaxLength(500)
+  reason!: string
+}
+
+export class SuspendUserDto extends ModerationReasonDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  durationHours!: number
 }
 
 export class CreateExamDto {

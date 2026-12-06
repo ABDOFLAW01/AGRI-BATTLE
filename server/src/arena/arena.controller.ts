@@ -4,6 +4,7 @@ import {
   ConflictException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Headers,
   Inject,
@@ -15,6 +16,7 @@ import {
 } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
 import { AuthService } from '../auth/auth.service.js'
+import { roleHasPermission } from '../auth/roles.js'
 import { getSessionToken } from '../auth/session-cookie.js'
 import { DatabaseService } from '../database/database.service.js'
 import { CreateQuestionDto, SubmitAnswerDto } from './arena.dto.js'
@@ -512,8 +514,8 @@ export class ArenaController {
 
   private async requireAdmin(cookieHeader: string | undefined) {
     const user = await this.requireUser(cookieHeader)
-    if (user.role !== 'FOUNDER' && user.role !== 'ADMIN') {
-      throw new UnauthorizedException('هذه الصفحة متاحة للإدارة فقط.')
+    if (!roleHasPermission(user.role, 'manage_questions')) {
+      throw new ForbiddenException('رتبتك لا تسمح بإدارة بنك الأسئلة.')
     }
     return user
   }

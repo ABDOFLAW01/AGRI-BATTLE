@@ -24,6 +24,8 @@ import { FileInterceptor } from '@nestjs/platform-express'
 import { diskStorage } from 'multer'
 import { basename, dirname, resolve } from 'node:path'
 import { AuthService } from '../auth/auth.service.js'
+import { canAssignRole, canManageRole, isUserRole, roleHasPermission } from '../auth/roles.js'
+import type { RolePermission, UserRole } from '../auth/roles.js'
 import { getSessionToken } from '../auth/session-cookie.js'
 import { eraseAccountData } from '../database/account-deletion.js'
 import { DatabaseService } from '../database/database.service.js'
@@ -32,9 +34,12 @@ import {
   AddUserNoteDto,
   CreateExamDto,
   CreateMaterialDto,
+  ModerationReasonDto,
   RemoveAccountDto,
+  SuspendUserDto,
   UpdateAdminUserDto,
   UpdateAdminUserRoleDto,
+  UpdateChatReportDto,
   UpdateExamStatusDto,
 } from './admin.dto.js'
 
@@ -49,6 +54,14 @@ const uploadExtensions = new Map<string, string>([
 
 const ONLINE_WINDOW_MS = 2 * 60 * 1000
 const SITE_DESIGN_SETTING_KEY = 'site_design_published'
+type AdminModerationAction = {
+  id: string
+  action: 'WARNING' | 'SUSPENSION' | 'SUSPENSION_LIFTED'
+  reason: string
+  expiresAt: string | null
+  createdAt: string
+  actorName: string
+}
 
 type SiteDesignSettings = {
   accent: string | null
@@ -238,21 +251,23 @@ export class AdminController {
 
   @Get('users')
   async listUsers(@Headers('cookie') cookieHeader?: string) {
-    await this.requireAdmin(cookieHeader)
+    const actor = await this.requireAnyPermission(cookieHeader, ['view_accounts', 'manage_accounts', 'manage_moderators'])
     const now = new Date().toISOString()
     const activeSince = new Date(Date.now() - ONLINE_WINDOW_MS).toISOString()
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
     const users = await this.database.db.prepare(`
-      SELECT id, email, display_name, role, is_admin, points, target_points, wins, losses,
-        account_status, created_at, deleted_at, deletion_reason,
+      SELECT id, email, display_name, role, is_admin, staff_role, points, target_points, wins, losses,
+        account_status, suspended_until, created_at, deleted_at, deletion_reason,
+        (SELECT COUNT(*) FROM user_moderation_actions a
+          WHERE a.target_id = users.id AND a.action = 'WARNING') AS warning_count,
         EXISTS (
           SELECT 1 FROM sessions s
           WHERE s.user_id = users.id AND s.expires_at > ? AND s.last_seen_at >= ?
         ) AS is_online
       FROM users
-      ORDER BY CASE WHEN role = 'FOUNDER' THEN 0 WHEN is_admin = TRUE THEN 1 ELSE 2 END, created_at DESC
+      ORDER BY CASE WHEN staff_role = 'FOUNDER' THEN 0 WHEN staff_role != 'PLAYER' THEN 1 ELSE 2 END, created_at DESC
     `).all(now, activeSince)
     const notes = await this.database.db.prepare(`
       SELECT n.id, n.user_id, n.note, n.created_at, author.display_name AS author_name
@@ -273,27 +288,216 @@ export class AdminController {
       })
       notesByUser.set(userId, current)
     }
-    return { users: users.map((row) => ({
+    const moderationRows = await this.database.db.prepare(`
+      SELECT a.id, a.target_id, a.action, a.reason, a.expires_at, a.created_at,
+        actor.display_name AS actor_name
+      FROM user_moderation_actions a
+      JOIN users actor ON actor.id = a.actor_id
+      ORDER BY a.created_at DESC
+      LIMIT 2000
+    `).all()
+    const actionsByUser = new Map<string, AdminModerationAction[]>()
+    for (const row of moderationRows) {
+      const userId = String(row.target_id)
+      const current = actionsByUser.get(userId) ?? []
+      current.push({
+        id: String(row.id),
+        action: row.action as AdminModerationAction['action'],
+        reason: String(row.reason),
+        expiresAt: row.expires_at === null ? null : String(row.expires_at),
+        createdAt: String(row.created_at),
+        actorName: String(row.actor_name),
+      })
+      actionsByUser.set(userId, current)
+    }
+    const visibleUsers = actor.role === 'HEAD_OF_MODERATION'
+      ? users.filter((row) => ['MODERATOR', 'SENIOR_MODERATOR', 'SUPERVISOR'].includes(this.roleFromRow(row)))
+      : actor.role === 'SENIOR_MODERATOR'
+        ? users.filter((row) => this.roleFromRow(row) === 'MODERATOR')
+        : actor.role === 'SUPERVISOR'
+          ? users.filter((row) => this.roleFromRow(row) === 'PLAYER')
+          : users
+    return { users: visibleUsers.map((row) => ({
       id: String(row.id),
       email: String(row.email),
       displayName: String(row.display_name),
-      role: row.role === 'FOUNDER'
-        ? 'FOUNDER' as const
-        : row.is_admin
-          ? 'ADMIN' as const
-          : 'PLAYER' as const,
+      role: this.roleFromRow(row),
       points: Number(row.points),
       targetPoints: Number(row.target_points),
       wins: Number(row.wins),
       losses: Number(row.losses),
-      notes: notesByUser.get(String(row.id)) ?? [],
+      notes: roleHasPermission(actor.role, 'manage_accounts')
+        ? notesByUser.get(String(row.id)) ?? []
+        : [],
+      moderationActions: actionsByUser.get(String(row.id)) ?? [],
       status: String(row.account_status),
+      suspendedUntil: row.suspended_until === null ? null : String(row.suspended_until),
+      warningCount: Number(row.warning_count),
       isOnline: Number(row.is_online) === 1,
       createdAt: String(row.created_at),
       deletedAt: row.deleted_at === null ? null : String(row.deleted_at),
       deletionReason: row.deletion_reason === null ? null : String(row.deletion_reason),
       isPrimaryFounder: String(row.id) === primaryFounder?.value,
     })), primaryFounderId: primaryFounder?.value ?? null }
+  }
+
+  @Get('reports')
+  async listReports(@Headers('cookie') cookieHeader?: string) {
+    await this.requirePermission(cookieHeader, 'view_reports')
+    const reports = await this.database.db.prepare(`
+      SELECT r.id, r.message_id, r.reason, r.status, r.created_at,
+        reporter.display_name AS reporter_name, sender.display_name AS sender_name,
+        m.content AS message_content, m.attachment_kind, m.attachment_name
+      FROM chat_reports r
+      JOIN users reporter ON reporter.id = r.reporter_id
+      JOIN chat_messages m ON m.id = r.message_id
+      JOIN users sender ON sender.id = m.sender_id
+      ORDER BY CASE WHEN r.status = 'OPEN' THEN 0 ELSE 1 END, r.created_at DESC
+      LIMIT 200
+    `).all()
+    return { reports: reports.map((row) => ({
+      id: String(row.id),
+      messageId: String(row.message_id),
+      reason: String(row.reason),
+      status: String(row.status),
+      createdAt: String(row.created_at),
+      reporterName: String(row.reporter_name),
+      senderName: String(row.sender_name),
+      messageContent: String(row.message_content),
+      attachment: row.attachment_kind === 'image' || row.attachment_kind === 'audio'
+        ? {
+          url: `/api/chat/messages/${encodeURIComponent(String(row.message_id))}/media`,
+          name: typeof row.attachment_name === 'string' ? String(row.attachment_name) : 'attachment',
+          kind: row.attachment_kind,
+        }
+        : null,
+    })) }
+  }
+
+  @Patch('reports/:id')
+  async updateReport(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') reportId: string,
+    @Body(new ValidationPipe({
+      expectedType: UpdateChatReportDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: UpdateChatReportDto,
+  ) {
+    const actor = await this.requirePermission(cookieHeader, 'manage_reports')
+    const report = await this.database.db.prepare(
+      'SELECT id FROM chat_reports WHERE id = ? AND status = ?',
+    ).get(reportId, 'OPEN')
+    if (!report) throw new NotFoundException('البلاغ غير موجود أو سبق التعامل معه.')
+    const reviewedAt = new Date().toISOString()
+    await this.database.db.transaction(async () => {
+      const updated = await this.database.db.prepare(`
+        UPDATE chat_reports SET status = ?, reviewed_by = ?, reviewed_at = ?
+        WHERE id = ? AND status = 'OPEN'
+      `).run(body.status, actor.id, reviewedAt, reportId)
+      if (updated.changes !== 1) throw new ConflictException('تم تحديث البلاغ من مسؤول آخر.')
+      await this.recordAudit(actor.id, null, 'CHAT_REPORT_REVIEWED', `${body.status}: ${reportId}`, reviewedAt)
+    })
+    return { success: true, status: body.status }
+  }
+
+  @Post('users/:id/warnings')
+  async warnAccount(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: ModerationReasonDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: ModerationReasonDto,
+  ) {
+    const actor = await this.requirePermission(cookieHeader, 'warn_accounts')
+    if (actor.id === targetId) throw new ForbiddenException('لا يمكنك إنذار حسابك.')
+    const createdAt = new Date().toISOString()
+    await this.database.db.transaction(async () => {
+      await this.assertModerationTargetAllowed(actor.role, targetId, 'warning')
+      const target = await this.database.db.prepare(
+        "SELECT id FROM users WHERE id = ? AND account_status = 'ACTIVE'",
+      ).get(targetId)
+      if (!target) throw new NotFoundException('الحساب النشط غير موجود.')
+      await this.database.db.prepare(`
+        INSERT INTO user_moderation_actions (id, actor_id, target_id, action, reason, expires_at, created_at)
+        VALUES (?, ?, ?, 'WARNING', ?, NULL, ?)
+      `).run(randomUUID(), actor.id, targetId, body.reason.trim(), createdAt)
+      await this.recordAudit(actor.id, targetId, 'ACCOUNT_WARNED', body.reason.trim(), createdAt)
+    })
+    return { success: true }
+  }
+
+  @Post('users/:id/suspension')
+  async suspendAccount(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+    @Body(new ValidationPipe({
+      expectedType: SuspendUserDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: SuspendUserDto,
+  ) {
+    const actor = await this.requirePermission(cookieHeader, 'suspend_accounts')
+    if (actor.id === targetId) throw new ForbiddenException('لا يمكنك إيقاف حسابك.')
+    const createdAt = new Date().toISOString()
+    const expiresAt = new Date(Date.now() + body.durationHours * 60 * 60 * 1000).toISOString()
+    await this.database.db.transaction(async () => {
+      await this.assertModerationTargetAllowed(actor.role, targetId, 'suspension')
+      const target = await this.database.db.prepare(`
+        SELECT id, suspended_until FROM users WHERE id = ? AND account_status = 'ACTIVE'
+      `).get(targetId) as { id: string; suspended_until: string | null } | undefined
+      if (!target) throw new NotFoundException('الحساب النشط غير موجود.')
+      if (target.suspended_until && target.suspended_until > createdAt) {
+        throw new ConflictException('الحساب موقوف بالفعل.')
+      }
+      const updated = await this.database.db.prepare(`
+        UPDATE users SET suspended_until = ?
+        WHERE id = ? AND account_status = 'ACTIVE'
+          AND (suspended_until IS NULL OR suspended_until <= ?)
+      `).run(expiresAt, targetId, createdAt)
+      if (updated.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId)
+      await this.database.db.prepare(`
+        INSERT INTO user_moderation_actions (id, actor_id, target_id, action, reason, expires_at, created_at)
+        VALUES (?, ?, ?, 'SUSPENSION', ?, ?, ?)
+      `).run(randomUUID(), actor.id, targetId, body.reason.trim(), expiresAt, createdAt)
+      await this.recordAudit(actor.id, targetId, 'ACCOUNT_SUSPENDED', `${body.reason.trim()} (until ${expiresAt})`, createdAt)
+    })
+    return { success: true, suspendedUntil: expiresAt }
+  }
+
+  @Delete('users/:id/suspension')
+  async liftAccountSuspension(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') targetId: string,
+  ) {
+    const actor = await this.requirePermission(cookieHeader, 'suspend_accounts')
+    if (actor.id === targetId) throw new ForbiddenException('لا يمكنك تغيير حالة حسابك.')
+    const createdAt = new Date().toISOString()
+    await this.database.db.transaction(async () => {
+      await this.assertModerationTargetAllowed(actor.role, targetId, 'suspension')
+      const target = await this.database.db.prepare(`
+        SELECT id, suspended_until FROM users WHERE id = ? AND account_status = 'ACTIVE'
+      `).get(targetId) as { id: string; suspended_until: string | null } | undefined
+      if (!target || !target.suspended_until || target.suspended_until <= createdAt) {
+        throw new NotFoundException('لا يوجد إيقاف نشط لهذا الحساب.')
+      }
+      const updated = await this.database.db.prepare(`
+        UPDATE users SET suspended_until = NULL WHERE id = ? AND suspended_until = ?
+      `).run(targetId, target.suspended_until)
+      if (updated.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      await this.database.db.prepare(`
+        INSERT INTO user_moderation_actions (id, actor_id, target_id, action, reason, expires_at, created_at)
+        VALUES (?, ?, ?, 'SUSPENSION_LIFTED', 'Suspension lifted by staff.', NULL, ?)
+      `).run(randomUUID(), actor.id, targetId, createdAt)
+      await this.recordAudit(actor.id, targetId, 'ACCOUNT_SUSPENSION_LIFTED', 'Suspension lifted by staff.', createdAt)
+    })
+    return { success: true }
   }
 
   @Patch('users/:id')
@@ -307,7 +511,8 @@ export class AdminController {
       transform: true,
     })) body: UpdateAdminUserDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_points')
+    await this.assertTargetRoleIsManageable(actor.role, targetId)
     const updated = await this.database.db.prepare(`
       UPDATE users SET target_points = ?
       WHERE id = ? AND account_status = 'ACTIVE'
@@ -337,7 +542,7 @@ export class AdminController {
       transform: true,
     })) body: UpdateAdminUserRoleDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_moderators')
     if (targetId === actor.id) {
       throw new ForbiddenException('لا يمكنك تغيير رتبة حسابك من هذه الشاشة.')
     }
@@ -350,32 +555,32 @@ export class AdminController {
     }
 
     const target = await this.database.db.prepare(`
-      SELECT id, role, is_admin, account_status FROM users WHERE id = ?
+      SELECT id, role, is_admin, staff_role, account_status FROM users WHERE id = ?
     `).get(targetId) as {
       id: string
       role: 'PLAYER' | 'FOUNDER'
       is_admin: boolean | number
+      staff_role: string
       account_status: string
     } | undefined
     if (!target || target.account_status !== 'ACTIVE') {
       throw new NotFoundException('الحساب النشط غير موجود.')
     }
-    const currentRole = target.role === 'FOUNDER'
-      ? 'FOUNDER'
-      : target.is_admin
-        ? 'ADMIN'
-        : 'PLAYER'
+    const currentRole = this.roleFromRow(target)
     if (currentRole === body.role) return { success: true, role: currentRole }
+    if (!canAssignRole(actor.role, body.role) || !canManageRole(actor.role, currentRole)) {
+      throw new ForbiddenException('لا يمكنك تعيين هذه الرتبة أو إدارة حساب يحمل رتبة مساوية أو أعلى منك.')
+    }
 
-    const rawRole = body.role === 'FOUNDER' ? 'FOUNDER' : 'PLAYER'
-    const isAdmin = body.role === 'ADMIN' ? 1 : 0
+    const rawRole = 'PLAYER'
+    const isAdmin = body.role === 'PLAYER' ? 0 : 1
     const createdAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
       const updated = await this.database.db.prepare(`
-        UPDATE users SET role = ?, is_admin = CASE WHEN ? = 1 THEN TRUE ELSE FALSE END
+        UPDATE users SET role = ?, is_admin = CASE WHEN ? = 1 THEN TRUE ELSE FALSE END, staff_role = ?
         WHERE id = ? AND account_status = 'ACTIVE'
           AND id != COALESCE((SELECT value FROM system_settings WHERE key = 'founder_user_id'), '')
-      `).run(rawRole, isAdmin, targetId)
+      `).run(rawRole, isAdmin, body.role, targetId)
       if (updated.changes !== 1) {
         throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
       }
@@ -399,7 +604,8 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') targetId: string,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'restore_accounts')
+    await this.assertTargetRoleIsManageable(actor.role, targetId)
     const target = await this.database.db.prepare(`
       SELECT id, account_status FROM users WHERE id = ?
     `).get(targetId) as { id: string; account_status: string } | undefined
@@ -409,7 +615,7 @@ export class AdminController {
     const restoredAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
       const restored = await this.database.db.prepare(`
-        UPDATE users SET account_status = 'ACTIVE', deleted_at = NULL, deletion_reason = NULL
+        UPDATE users SET account_status = 'ACTIVE', deleted_at = NULL, deletion_reason = NULL, suspended_until = NULL
         WHERE id = ? AND account_status = 'DELETED' AND email NOT LIKE '%@deleted.invalid'
       `).run(targetId)
       if (restored.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
@@ -432,7 +638,8 @@ export class AdminController {
       transform: true,
     })) body: AddUserNoteDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_accounts')
+    await this.assertTargetRoleIsManageable(actor.role, targetId)
     const target = await this.database.db.prepare('SELECT id FROM users WHERE id = ?').get(targetId)
     if (!target) throw new NotFoundException('الحساب غير موجود.')
     const id = randomUUID()
@@ -451,7 +658,7 @@ export class AdminController {
 
   @Get('chat/messages')
   async listChatMessages(@Headers('cookie') cookieHeader?: string) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'view_chat')
     const messages = (await this.database.db.prepare(`
       SELECT m.id, m.sender_id, sender.display_name AS sender_name, sender.email,
         m.content, m.created_at, m.deleted_at, m.deletion_reason
@@ -478,7 +685,8 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') messageId: string,
   ) {
-    await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'delete_chat')
+    await this.assertChatTargetIsManageable(actor.role, messageId)
     const deleted = await this.database.db.prepare('DELETE FROM chat_messages WHERE id = ?').run(messageId)
     if (deleted.changes !== 1) throw new NotFoundException('الرسالة غير موجودة.')
     return { success: true }
@@ -486,7 +694,7 @@ export class AdminController {
 
   @Get('ai-interactions')
   async listAiInteractions(@Headers('cookie') cookieHeader?: string) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'view_ai')
     const interactions = (await this.database.db.prepare(`
       SELECT i.id, i.question, i.response, i.mode, i.created_at,
         u.display_name AS user_name, u.email AS user_email
@@ -511,7 +719,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') interactionId: string,
   ) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'manage_ai')
     const deleted = await this.database.db.prepare('DELETE FROM ai_interactions WHERE id = ?').run(interactionId)
     if (deleted.changes !== 1) throw new NotFoundException('التفاعل غير موجود.')
     return { success: true }
@@ -519,7 +727,7 @@ export class AdminController {
 
   @Get('exams')
   async listExams(@Headers('cookie') cookieHeader?: string) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'manage_competitions')
     const exams = (await this.database.db.prepare(`
       SELECT e.id, e.title, e.subject, e.description, e.time_limit_seconds,
         e.status, e.created_at, e.updated_at, COUNT(q.id) AS question_count
@@ -551,7 +759,7 @@ export class AdminController {
       transform: true,
     })) body: CreateExamDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_competitions')
     const id = randomUUID()
     const createdAt = new Date().toISOString()
     await this.database.db.prepare(`
@@ -582,7 +790,7 @@ export class AdminController {
       transform: true,
     })) body: UpdateExamStatusDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_competitions')
     if (body.status === 'PUBLISHED') {
       const questionCount = await this.database.db.prepare(
         'SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?',
@@ -605,7 +813,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') examId: string,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_competitions')
     const exam = await this.database.db.prepare('SELECT title FROM exams WHERE id = ?').get(examId) as { title: string } | undefined
     if (!exam) throw new NotFoundException('الامتحان غير موجود.')
     const linkedQuestions = await this.database.db.prepare('SELECT COUNT(*) AS count FROM questions WHERE exam_id = ?')
@@ -620,7 +828,7 @@ export class AdminController {
 
   @Get('materials')
   async listMaterials(@Headers('cookie') cookieHeader?: string) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'manage_materials')
     return { materials: await this.loadMaterials() }
   }
 
@@ -634,7 +842,7 @@ export class AdminController {
       transform: true,
     })) body: CreateMaterialDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_materials')
     const id = randomUUID()
     const createdAt = new Date().toISOString()
     await this.database.db.prepare(`
@@ -684,7 +892,7 @@ export class AdminController {
     @UploadedFile() file: { filename: string; mimetype: string; size: number; path: string } | undefined,
   ) {
     try {
-      const actor = await this.requireAdmin(cookieHeader)
+      const actor = await this.requirePermission(cookieHeader, 'manage_materials')
       if (!file) throw new BadRequestException('اختر ملف PDF أو صورة أو فيديو مدعومًا.')
       const material = await this.database.db.prepare(`
         SELECT title, content_type, file_name FROM learning_materials WHERE id = ?
@@ -719,7 +927,7 @@ export class AdminController {
     @Param('id') materialId: string,
     @Body('published') published: boolean,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_materials')
     if (typeof published !== 'boolean') throw new ConflictException('قيمة النشر غير صالحة.')
     const updatedAt = new Date().toISOString()
     const updated = await this.database.db.prepare(`
@@ -735,7 +943,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') materialId: string,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'manage_materials')
     const material = await this.database.db.prepare(`
       SELECT title, file_name FROM learning_materials WHERE id = ?
     `).get(materialId) as { title: string; file_name: string | null } | undefined
@@ -762,23 +970,24 @@ export class AdminController {
     const actor = await this.requirePrimaryFounder(cookieHeader)
     const email = body.email.trim().toLowerCase()
     const target = await this.database.db.prepare(`
-      SELECT id, role, account_status FROM users WHERE email = ?
-    `).get(email) as { id: string; role: 'PLAYER' | 'FOUNDER'; account_status: string } | undefined
+      SELECT id, staff_role, role, account_status FROM users WHERE email = ?
+    `).get(email) as { id: string; staff_role: string; role: string; account_status: string } | undefined
     if (!target || target.account_status !== 'ACTIVE') {
       throw new NotFoundException('لا يوجد حساب نشط بهذا البريد. يجب أن ينشئ صاحبه حسابًا أولًا.')
     }
-    if (target.role === 'FOUNDER') throw new ConflictException('هذا الحساب مؤسس بالفعل.')
     if (target.id === actor.id) throw new ConflictException('لا يمكن تغيير رتبة حسابك بهذه العملية.')
-
+    if (this.roleFromRow(target) === 'FOUNDER') throw new ConflictException('رتبة المؤسس حصرية لهذا الحساب.')
+    if (this.roleFromRow(target) === 'FOUNDER_ASSISTANT') throw new ConflictException('هذا الحساب مساعد للمؤسس بالفعل.')
     const createdAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
-      const promoted = await this.database.db.prepare("UPDATE users SET role = 'FOUNDER', is_admin = FALSE WHERE id = ? AND account_status = 'ACTIVE' AND role = 'PLAYER'")
-        .run(target.id)
-      if (promoted.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
-      await this.database.db.prepare(`
-        INSERT INTO admin_audit (id, actor_id, target_id, action, reason, created_at)
-        VALUES (?, ?, ?, 'FOUNDER_GRANTED', ?, ?)
-      `).run(randomUUID(), actor.id, target.id, `Founder role granted to ${email}`, createdAt)
+      const updated = await this.database.db.prepare(`
+        UPDATE users SET role = 'PLAYER', is_admin = TRUE, staff_role = 'FOUNDER_ASSISTANT'
+        WHERE id = ? AND account_status = 'ACTIVE'
+          AND id != COALESCE((SELECT value FROM system_settings WHERE key = 'founder_user_id'), '')
+      `).run(target.id)
+      if (updated.changes !== 1) throw new ConflictException('تغيرت حالة الحساب. حدّث القائمة وحاول مجددًا.')
+      await this.database.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id)
+      await this.recordAudit(actor.id, target.id, 'FOUNDER_ASSISTANT_GRANTED', 'Founder assistant appointed by the primary founder.', createdAt)
     })
     return { success: true, userId: target.id, email }
   }
@@ -794,7 +1003,7 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'remove_accounts')
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
@@ -804,10 +1013,13 @@ export class AdminController {
     if (actor.id === targetId) throw new ConflictException('لا يمكن حذف حسابك الحالي.')
 
     const target = await this.database.db.prepare(`
-      SELECT id, account_status FROM users WHERE id = ?
-    `).get(targetId) as { id: string; account_status: string } | undefined
+      SELECT id, role, is_admin, staff_role, account_status FROM users WHERE id = ?
+    `).get(targetId) as { id: string; role: 'PLAYER' | 'FOUNDER'; is_admin: boolean | number; staff_role: string; account_status: string } | undefined
     if (!target || target.account_status !== 'ACTIVE') {
       throw new NotFoundException('الحساب غير موجود أو سبق تعطيله.')
+    }
+    if (!canManageRole(actor.role, this.roleFromRow(target))) {
+      throw new ForbiddenException('لا يمكنك إدارة حساب يحمل رتبة مساوية أو أعلى منك.')
     }
 
     const deletedAt = new Date().toISOString()
@@ -838,7 +1050,7 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'permanently_delete_accounts')
     const primaryFounder = await this.database.db.prepare(
       "SELECT value FROM system_settings WHERE key = 'founder_user_id'",
     ).get() as { value: string } | undefined
@@ -880,7 +1092,8 @@ export class AdminController {
       transform: true,
     })) body: RemoveAccountDto,
   ) {
-    const actor = await this.requireAdmin(cookieHeader)
+    const actor = await this.requirePermission(cookieHeader, 'delete_chat')
+    await this.assertChatTargetIsManageable(actor.role, messageId)
     const removedAt = new Date().toISOString()
     await this.database.db.transaction(async () => {
       const result = await this.database.db.prepare(`
@@ -900,7 +1113,7 @@ export class AdminController {
 
   @Get('audit')
   async listAudit(@Headers('cookie') cookieHeader?: string) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'view_audit')
     const entries = (await this.database.db.prepare(`
       SELECT a.id, a.action, a.reason, a.created_at,
         actor.display_name AS actor_name, target.display_name AS target_name
@@ -924,7 +1137,7 @@ export class AdminController {
     @Headers('cookie') cookieHeader: string | undefined,
     @Param('id') entryId: string,
   ) {
-    await this.requireAdmin(cookieHeader)
+    await this.requirePermission(cookieHeader, 'manage_audit')
     const deleted = await this.database.db.prepare('DELETE FROM admin_audit WHERE id = ?').run(entryId)
     if (deleted.changes !== 1) throw new NotFoundException('السجل غير موجود.')
     return { success: true }
@@ -973,12 +1186,78 @@ export class AdminController {
   }
 
   private async requireAdmin(cookieHeader: string | undefined) {
+    return this.requirePermission(cookieHeader, 'admin_dashboard')
+  }
+
+  private async requireAnyPermission(cookieHeader: string | undefined, permissions: RolePermission[]) {
     const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
     if (!user) throw new UnauthorizedException('سجّل الدخول أولًا.')
-    if (user.role !== 'FOUNDER' && user.role !== 'ADMIN') {
-      throw new ForbiddenException('هذه العملية متاحة للإدارة فقط.')
+    if (!permissions.some((permission) => roleHasPermission(user.role, permission))) {
+      throw new ForbiddenException('رتبتك لا تسمح بهذه العملية.')
     }
     return user
+  }
+
+  private async requirePermission(cookieHeader: string | undefined, permission: RolePermission) {
+    const user = await this.authService.getUserForSession(getSessionToken(cookieHeader))
+    if (!user) throw new UnauthorizedException('سجّل الدخول أولًا.')
+    if (!roleHasPermission(user.role, permission)) throw new ForbiddenException('رتبتك لا تسمح بهذه العملية.')
+    return user
+  }
+
+  private roleFromRow(row: { staff_role?: unknown; role?: unknown; is_admin?: unknown }): UserRole {
+    if (isUserRole(row.staff_role)) return row.staff_role
+    if (row.role === 'FOUNDER') return 'FOUNDER'
+    if (row.is_admin) return 'ADMIN_ASSISTANT'
+    return 'PLAYER'
+  }
+
+  private async assertTargetRoleIsManageable(actorRole: UserRole, targetId: string) {
+    const target = await this.database.db.prepare(
+      'SELECT role, is_admin, staff_role FROM users WHERE id = ?',
+    ).get(targetId) as { role: string; is_admin: boolean | number; staff_role: string } | undefined
+    if (!target) throw new NotFoundException('الحساب غير موجود.')
+    if (!canManageRole(actorRole, this.roleFromRow(target))) {
+      throw new ForbiddenException('لا يمكنك إدارة حساب يحمل رتبة مساوية أو أعلى منك.')
+    }
+  }
+
+  private async assertModerationTargetAllowed(
+    actorRole: UserRole,
+    targetId: string,
+    action: 'warning' | 'suspension',
+  ) {
+    const target = await this.database.db.prepare(
+      'SELECT role, is_admin, staff_role FROM users WHERE id = ?',
+    ).get(targetId) as { role: string; is_admin: boolean | number; staff_role: string } | undefined
+    if (!target) throw new NotFoundException('الحساب غير موجود.')
+    const targetRole = this.roleFromRow(target)
+    if (!canManageRole(actorRole, targetRole)) {
+      throw new ForbiddenException('لا يمكنك إدارة حساب يحمل رتبة مساوية أو أعلى منك.')
+    }
+
+    const permittedTarget = actorRole === 'SENIOR_MODERATOR'
+      ? action === 'warning' && targetRole === 'MODERATOR'
+      : actorRole === 'SUPERVISOR'
+        ? targetRole === 'PLAYER'
+        : actorRole === 'HEAD_OF_MODERATION'
+          ? ['MODERATOR', 'SENIOR_MODERATOR', 'SUPERVISOR'].includes(targetRole)
+          : true
+    if (!permittedTarget) {
+      throw new ForbiddenException('هذا الإجراء خارج نطاق مسؤولية رتبتك.')
+    }
+  }
+
+  private async assertChatTargetIsManageable(actorRole: UserRole, messageId: string) {
+    const target = await this.database.db.prepare(`
+      SELECT u.role, u.is_admin, u.staff_role
+      FROM chat_messages m JOIN users u ON u.id = m.sender_id
+      WHERE m.id = ?
+    `).get(messageId) as { role: string; is_admin: boolean | number; staff_role: string } | undefined
+    if (!target) throw new NotFoundException('الرسالة غير موجودة.')
+    if (!canManageRole(actorRole, this.roleFromRow(target))) {
+      throw new ForbiddenException('لا يمكنك حذف رسالة شخص يحمل رتبة مساوية أو أعلى منك.')
+    }
   }
 
   private async requirePrimaryFounder(cookieHeader: string | undefined) {
@@ -993,10 +1272,6 @@ export class AdminController {
   }
 
   private async requireFounder(cookieHeader: string | undefined) {
-    const user = await this.requireAdmin(cookieHeader)
-    if (user.role !== 'FOUNDER') {
-      throw new ForbiddenException('محرر التصميم متاح للمؤسسين فقط.')
-    }
-    return user
+    return this.requirePermission(cookieHeader, 'manage_design')
   }
 }

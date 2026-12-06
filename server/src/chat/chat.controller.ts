@@ -21,10 +21,12 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express'
 import { memoryStorage } from 'multer'
 import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, dirname, resolve } from 'node:path'
 import { AuthService } from '../auth/auth.service.js'
 import { getSessionToken } from '../auth/session-cookie.js'
 import { DatabaseService } from '../database/database.service.js'
-import { EditChatMessageDto, SendChatMessageDto } from './chat.dto.js'
+import { EditChatMessageDto, ReportChatMessageDto, SendChatMessageDto } from './chat.dto.js'
 
 const MAX_ATTACHMENT_SIZE = 2 * 1024 * 1024
 type ChatAttachmentKind = 'image' | 'audio'
@@ -100,7 +102,7 @@ export class ChatController {
     await this.requireUser(cookieHeader)
     const messages = (await this.database.db.prepare(`
       SELECT m.id, m.sender_id, u.display_name, m.content, m.created_at,
-        m.deleted_at, m.deleted_by, m.attachment_type, m.attachment_name, m.attachment_kind, m.edited_at
+      u.avatar_file_name, m.deleted_at, m.deleted_by, m.attachment_type, m.attachment_name, m.attachment_kind, m.edited_at
       FROM chat_messages m
       JOIN users u ON u.id = m.sender_id
       ORDER BY m.created_at DESC
@@ -113,6 +115,9 @@ export class ChatController {
         id,
         senderId: String(message.sender_id),
         senderName: String(message.display_name),
+        senderAvatarUrl: typeof message.avatar_file_name === 'string'
+          ? `/api/chat/users/${encodeURIComponent(String(message.sender_id))}/avatar?v=${encodeURIComponent(message.avatar_file_name)}`
+          : null,
         content: deleted ? '' : String(message.content),
         createdAt: String(message.created_at),
         deleted,
@@ -198,6 +203,71 @@ export class ChatController {
       editedAt: null,
     }
     return { message }
+  }
+
+  @Get('users/:userId/avatar')
+  @Header('Cache-Control', 'private, max-age=300')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getUserAvatar(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('userId') userId: string,
+  ) {
+    await this.requireUser(cookieHeader)
+    const row = await this.database.db.prepare(
+      'SELECT avatar_file_name, avatar_data FROM users WHERE id = ? AND account_status = ?',
+    ).get(userId, 'ACTIVE') as { avatar_file_name: string | null; avatar_data: Uint8Array | null } | undefined
+    const fileName = row?.avatar_file_name
+    if (!fileName || basename(fileName) !== fileName) {
+      throw new NotFoundException('الصورة الشخصية غير موجودة.')
+    }
+    const mimeType = fileName.endsWith('.jpg') ? 'image/jpeg'
+      : fileName.endsWith('.png') ? 'image/png'
+        : fileName.endsWith('.webp') ? 'image/webp'
+          : null
+    if (!mimeType) throw new NotFoundException('صيغة الصورة غير مدعومة.')
+    let data: Buffer
+    if (row.avatar_data) {
+      data = Buffer.from(row.avatar_data)
+    } else {
+      const filePath = resolve(this.database.avatarsDirectory, fileName)
+      if (dirname(filePath) !== this.database.avatarsDirectory || !existsSync(filePath)) {
+        throw new NotFoundException('الصورة الشخصية غير موجودة.')
+      }
+      data = readFileSync(filePath)
+    }
+    return new StreamableFile(data, { type: mimeType, disposition: 'inline' })
+  }
+
+  @Post('messages/:id/report')
+  async reportMessage(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+    @Body(new ValidationPipe({
+      expectedType: ReportChatMessageDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: ReportChatMessageDto,
+  ) {
+    const reporter = await this.requireUser(cookieHeader)
+    this.enforceRateLimit(reporter.id)
+    const message = await this.database.db.prepare(`
+      SELECT sender_id FROM chat_messages WHERE id = ? AND deleted_at IS NULL
+    `).get(messageId) as { sender_id: string } | undefined
+    if (!message) throw new NotFoundException('الرسالة غير موجودة.')
+    if (message.sender_id === reporter.id) {
+      throw new HttpException('لا يمكنك الإبلاغ عن رسالتك.', HttpStatus.BAD_REQUEST)
+    }
+    const createdAt = new Date().toISOString()
+    const inserted = await this.database.db.prepare(`
+      INSERT INTO chat_reports (id, message_id, reporter_id, reason, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(message_id, reporter_id) DO NOTHING
+    `).run(randomUUID(), messageId, reporter.id, body.reason.trim(), createdAt)
+    if (inserted.changes !== 1) {
+      throw new HttpException('سبق أن أبلغت عن هذه الرسالة.', HttpStatus.CONFLICT)
+    }
+    return { success: true }
   }
 
   @Get('messages/:id/media')
