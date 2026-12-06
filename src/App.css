@@ -5163,6 +5163,61 @@
   border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 
+.site-shell .public-chat-message {
+  position: relative;
+}
+
+.site-shell .public-chat-message.menu-open {
+  outline: 2px solid color-mix(in srgb, var(--gold) 55%, transparent);
+  outline-offset: 3px;
+}
+
+.site-shell .public-chat-message-menu {
+  position: absolute;
+  z-index: 20;
+  inset-inline-end: 8px;
+  bottom: calc(100% + 7px);
+  display: grid;
+  min-width: 150px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.38);
+}
+
+.site-shell .public-chat-message.mine .public-chat-message-menu {
+  inset-inline-end: 8px;
+}
+
+.site-shell .public-chat-message:not(.mine) .public-chat-message-menu {
+  inset-inline-start: 8px;
+  inset-inline-end: auto;
+}
+
+.site-shell .public-chat-message-menu button {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: transparent;
+  color: var(--white);
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+  font-size: calc(12px * var(--ui-zoom, 1));
+}
+
+.site-shell .public-chat-message-menu button:last-child {
+  border-bottom: 0;
+}
+
+.site-shell .public-chat-message-menu button:hover,
+.site-shell .public-chat-message-menu button:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  outline: none;
+}
+
 .site-shell .public-chat-actions .button {
   min-height: 28px;
   padding: 4px 8px;

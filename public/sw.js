@@ -1,4 +1,4 @@
-const CACHE_NAME = 'agri-battle-shell-v1'
+const CACHE_NAME = 'agri-battle-shell-v2'
 const APP_SHELL = ['/', '/manifest.webmanifest', '/app-icon-192.png', '/app-icon-512.png']
 
 self.addEventListener('install', (event) => {

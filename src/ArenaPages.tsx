@@ -2180,6 +2180,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
   const [reportingId, setReportingId] = useState<string | null>(null)
   const [reportDraft, setReportDraft] = useState('')
   const [feedback, setFeedback] = useState('')
+  const [messageMenuId, setMessageMenuId] = useState<string | null>(null)
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null)
   const [photoViewer, setPhotoViewer] = useState<{ src: string; alt: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -2246,6 +2247,25 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
+
+  useEffect(() => {
+    if (!messageMenuId) return
+    const closeMenu = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMessageMenuId(null)
+    }
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element) || !target.closest('.public-chat-message-menu')) {
+        setMessageMenuId(null)
+      }
+    }
+    document.addEventListener('keydown', closeMenu)
+    document.addEventListener('pointerdown', closeOnOutsidePress)
+    return () => {
+      document.removeEventListener('keydown', closeMenu)
+      document.removeEventListener('pointerdown', closeOnOutsidePress)
+    }
+  }, [messageMenuId])
 
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -2471,7 +2491,17 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
             {messages.length === 0 ? (
               <p className="empty-copy">{ar ? 'لا توجد رسائل بعد. ابدأ المحادثة باحترام.' : 'No messages yet. Start the conversation respectfully.'}</p>
             ) : messages.map((message) => (
-              <article className={message.senderId === user.id ? 'public-chat-message mine' : 'public-chat-message'} key={message.id}>
+              <article
+                className={`${message.senderId === user.id ? 'public-chat-message mine' : 'public-chat-message'}${messageMenuId === message.id ? ' menu-open' : ''}`}
+                key={message.id}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  if (!message.deleted) setMessageMenuId(message.id)
+                }}
+                onDoubleClick={() => {
+                  if (!message.deleted) setMessageMenuId(message.id)
+                }}
+              >
                 <div className="public-chat-message-meta">
                   <div className="public-chat-sender">
                     <button
@@ -2531,31 +2561,50 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                       </audio>
                     )}
                     {message.editedAt && <span className="public-chat-edited">{ar ? 'معدّلة' : 'edited'}</span>}
-                    {message.senderId === user.id && (
-                      <div className="public-chat-actions">
-                        <button
-                          className="button button-outline"
-                          type="button"
-                          disabled={busyMessageId === message.id}
-                          onClick={() => {
-                            setEditingId(message.id)
-                            setEditDraft(message.content)
-                          }}
-                        >
-                          {ar ? 'تعديل' : 'Edit'}
-                        </button>
-                        <button
-                          className="button button-outline"
-                          type="button"
-                          disabled={busyMessageId === message.id}
-                          onClick={() => void deleteMessage(message)}
-                        >
-                          {ar ? 'حذف' : 'Delete'}
-                        </button>
+                    {messageMenuId === message.id && (
+                      <div className="public-chat-message-menu" role="menu" aria-label={ar ? 'إجراءات الرسالة' : 'Message actions'}>
+                        {message.senderId === user.id ? (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={busyMessageId === message.id}
+                              onClick={() => {
+                                setEditingId(message.id)
+                                setEditDraft(message.content)
+                                setMessageMenuId(null)
+                              }}
+                            >
+                              {ar ? 'تعديل' : 'Edit'}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={busyMessageId === message.id}
+                              onClick={() => {
+                                setMessageMenuId(null)
+                                void deleteMessage(message)
+                              }}
+                            >
+                              {ar ? 'حذف' : 'Delete'}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMessageMenuId(null)
+                              setReportingId(message.id)
+                              setReportDraft('')
+                            }}
+                          >
+                            {ar ? 'إبلاغ' : 'Report'}
+                          </button>
+                        )}
                       </div>
                     )}
-                    {message.senderId !== user.id && (
-                      reportingId === message.id ? (
+                    {message.senderId !== user.id && reportingId === message.id && (
                         <form className="public-chat-edit-form" onSubmit={(event) => void reportMessage(event, message)}>
                           <textarea
                             value={reportDraft}
@@ -2570,11 +2619,6 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                             <button className="button button-outline" type="button" onClick={() => setReportingId(null)}>{ar ? 'إلغاء' : 'Cancel'}</button>
                           </div>
                         </form>
-                      ) : (
-                        <button className="button button-outline" type="button" onClick={() => { setReportingId(message.id); setReportDraft('') }}>
-                          {ar ? 'إبلاغ عن الرسالة' : 'Report message'}
-                        </button>
-                      )
                     )}
                   </>
                 )}
