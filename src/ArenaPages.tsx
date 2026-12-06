@@ -135,7 +135,9 @@ type PublicChatMessage = {
   deletedBySender: boolean
   attachment: PublicChatAttachment | null
   editedAt: string | null
+  reactions: PublicChatReaction[]
 }
+type PublicChatReaction = { emoji: string; count: number; reacted: boolean }
 const roleLabels: Record<UserRole, { ar: string; en: string }> = {
   PLAYER: { ar: 'لاعب', en: 'Player' },
   MODERATOR: { ar: 'مراقب', en: 'Moderator' },
@@ -243,6 +245,7 @@ function isPublicChatMessage(value: unknown): value is PublicChatMessage {
     && typeof message.deletedBySender === 'boolean'
     && validAttachment
     && (message.editedAt === null || typeof message.editedAt === 'string')
+      && Array.isArray((message as Record<string, unknown>).reactions)
 }
 
 function PracticePage({ language, user, onLogin }: PageProps) {
@@ -2181,6 +2184,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
   const [reportDraft, setReportDraft] = useState('')
   const [feedback, setFeedback] = useState('')
   const [messageMenuId, setMessageMenuId] = useState<string | null>(null)
+  const [reactionPickerId, setReactionPickerId] = useState<string | null>(null)
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null)
   const [photoViewer, setPhotoViewer] = useState<{ src: string; alt: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -2227,6 +2231,7 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                 && message.editedAt === next.editedAt
                 && message.attachment?.url === next.attachment?.url
                 && message.attachment?.name === next.attachment?.name
+                && JSON.stringify(message.reactions) === JSON.stringify(next.reactions)
             })
             return unchanged ? current : nextMessages
           })
@@ -2447,6 +2452,57 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
     }
   }
 
+  const copyMessage = async (message: PublicChatMessage) => {
+    const text = message.content || message.attachment?.name || ''
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setFeedback(ar ? 'تم نسخ الرسالة.' : 'Message copied.')
+    } catch {
+      setError(ar ? 'تعذر النسخ في هذا المتصفح.' : 'Could not copy in this browser.')
+    }
+    setMessageMenuId(null)
+  }
+
+  const toggleReaction = async (message: PublicChatMessage, emoji: '👍' | '❤️' | '😂' | '😮' | '😢' | '🙏') => {
+    const existing = message.reactions.find((reaction) => reaction.emoji === emoji)
+    const method = existing?.reacted ? 'DELETE' : 'POST'
+    const url = existing?.reacted
+      ? `/api/chat/messages/${encodeURIComponent(message.id)}/reactions/${encodeURIComponent(emoji)}`
+      : `/api/chat/messages/${encodeURIComponent(message.id)}/reactions`
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+        credentials: 'same-origin',
+        body: method === 'POST' ? JSON.stringify({ emoji }) : undefined,
+      })
+      const body = await readBody<{ message?: unknown }>(response)
+      if (!response.ok) throw new Error(messageFrom(body, ar ? 'تعذر تحديث الرياكشن.' : 'Could not update reaction.'))
+      setReactionPickerId(null)
+      setMessages((current) => current.map((item) => {
+        if (item.id !== message.id) return item
+        const reactions = item.reactions.map((reaction) => ({ ...reaction }))
+        const index = reactions.findIndex((reaction) => reaction.emoji === emoji)
+        if (method === 'DELETE') {
+          if (index >= 0) {
+            reactions[index].count = Math.max(0, reactions[index].count - 1)
+            reactions[index].reacted = false
+            if (reactions[index].count === 0) reactions.splice(index, 1)
+          }
+        } else if (index >= 0) {
+          reactions[index].count += 1
+          reactions[index].reacted = true
+        } else {
+          reactions.push({ emoji, count: 1, reacted: true })
+        }
+        return { ...item, reactions }
+      }))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذر تحديث الرياكشن.' : 'Could not update reaction.'))
+    }
+  }
+
   const deleteMessage = async (message: PublicChatMessage) => {
     const confirmed = window.confirm(ar ? 'هل تريد حذف هذه الرسالة؟' : 'Delete this message?')
     if (!confirmed) return
@@ -2560,11 +2616,52 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                         {ar ? 'المتصفح لا يدعم تشغيل الصوت.' : 'Your browser does not support audio playback.'}
                       </audio>
                     )}
+                    {message.reactions.length > 0 && (
+                      <div className="public-chat-reactions" aria-label={ar ? 'الرياكشنات' : 'Reactions'}>
+                        {message.reactions.map((reaction) => (
+                          <button
+                            type="button"
+                            key={reaction.emoji}
+                            className={reaction.reacted ? 'reacted' : ''}
+                            onClick={() => void toggleReaction(message, reaction.emoji as '👍' | '❤️' | '😂' | '😮' | '😢' | '🙏')}
+                          >
+                            <span>{reaction.emoji}</span>
+                            <small>{reaction.count}</small>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {reactionPickerId === message.id && (
+                      <div className="public-chat-reaction-picker" role="toolbar" aria-label={ar ? 'اختيار رياكشن' : 'Choose reaction'}>
+                        {(['👍', '❤️', '😂', '😮', '😢', '🙏'] as const).map((emoji) => (
+                          <button type="button" key={emoji} onClick={() => void toggleReaction(message, emoji)}>
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {message.editedAt && <span className="public-chat-edited">{ar ? 'معدّلة' : 'edited'}</span>}
                     {messageMenuId === message.id && (
                       <div className="public-chat-message-menu" role="menu" aria-label={ar ? 'إجراءات الرسالة' : 'Message actions'}>
                         {message.senderId === user.id ? (
                           <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void copyMessage(message)}
+                            >
+                              {ar ? 'نسخ' : 'Copy'}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMessageMenuId(null)
+                                setReactionPickerId(reactionPickerId === message.id ? null : message.id)
+                              }}
+                            >
+                              {ar ? 'رياكشن' : 'React'}
+                            </button>
                             <button
                               type="button"
                               role="menuitem"
@@ -2590,17 +2687,36 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                             </button>
                           </>
                         ) : (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setMessageMenuId(null)
-                              setReportingId(message.id)
-                              setReportDraft('')
-                            }}
-                          >
-                            {ar ? 'إبلاغ' : 'Report'}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void copyMessage(message)}
+                            >
+                              {ar ? 'نسخ' : 'Copy'}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMessageMenuId(null)
+                                setReactionPickerId(reactionPickerId === message.id ? null : message.id)
+                              }}
+                            >
+                              {ar ? 'رياكشن' : 'React'}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMessageMenuId(null)
+                                setReportingId(message.id)
+                                setReportDraft('')
+                              }}
+                            >
+                              {ar ? 'إبلاغ' : 'Report'}
+                            </button>
+                          </>
                         )}
                       </div>
                     )}

@@ -518,6 +518,28 @@ test('founders can appoint founder assistants, moderate chat, restore disabled u
   assert.equal(chatBody.messages[0].deleted, false)
   assert.equal(chatBody.messages[0].editedAt, ownerEditBody.editedAt)
 
+  const addReaction = await fetch(`${baseUrl}/api/chat/messages/${sentBody.message.id}/reactions`, {
+    method: 'POST',
+    headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ emoji: '👍' }),
+  })
+  assert.equal(addReaction.status, 201)
+  const reactionRead = await fetch(`${baseUrl}/api/chat/messages`, {
+    headers: { Cookie: primaryCookie },
+  })
+  const reactionBody = await reactionRead.json() as {
+    messages: Array<{ id: string; reactions: Array<{ emoji: string; count: number; reacted: boolean }> }>
+  }
+  const reactedMessage = reactionBody.messages.find((message) => message.id === sentBody.message.id)
+  assert.equal(reactedMessage?.reactions[0].emoji, '👍')
+  assert.equal(reactedMessage?.reactions[0].count, 1)
+  assert.equal(reactedMessage?.reactions[0].reacted, true)
+  const removeReaction = await fetch(`${baseUrl}/api/chat/messages/${sentBody.message.id}/reactions/%F0%9F%91%8D`, {
+    method: 'DELETE',
+    headers: { Cookie: primaryCookie },
+  })
+  assert.equal(removeReaction.status, 200)
+
   const removeMessage = await fetch(`${baseUrl}/api/admin/chat/messages/${sentBody.message.id}`, {
     method: 'DELETE',
     headers: { Cookie: primaryCookie, 'Content-Type': 'application/json' },

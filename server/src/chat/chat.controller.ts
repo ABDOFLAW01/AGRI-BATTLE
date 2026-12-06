@@ -26,7 +26,7 @@ import { basename, dirname, resolve } from 'node:path'
 import { AuthService } from '../auth/auth.service.js'
 import { getSessionToken } from '../auth/session-cookie.js'
 import { DatabaseService } from '../database/database.service.js'
-import { EditChatMessageDto, ReportChatMessageDto, SendChatMessageDto } from './chat.dto.js'
+import { EditChatMessageDto, ReactChatMessageDto, ReportChatMessageDto, SendChatMessageDto } from './chat.dto.js'
 
 const MAX_ATTACHMENT_SIZE = 2 * 1024 * 1024
 type ChatAttachmentKind = 'image' | 'audio'
@@ -99,19 +99,29 @@ export class ChatController {
 
   @Get('messages')
   async listMessages(@Headers('cookie') cookieHeader?: string) {
-    await this.requireUser(cookieHeader)
-    const messages = (await this.database.db.prepare(`
+    const user = await this.requireUser(cookieHeader)
+    const messages = []
+    const rows = (await this.database.db.prepare(`
       SELECT m.id, m.sender_id, u.display_name, m.content, m.created_at,
       u.avatar_file_name, m.deleted_at, m.deleted_by, m.attachment_type, m.attachment_name, m.attachment_kind, m.edited_at
       FROM chat_messages m
       JOIN users u ON u.id = m.sender_id
       ORDER BY m.created_at DESC
       LIMIT 50
-    `).all()).reverse().map((row) => {
+    `).all()).reverse()
+    for (const row of rows) {
       const message = row as Record<string, unknown>
       const id = String(message.id)
       const deleted = message.deleted_at !== null
-      return {
+      const reactionRows = await this.database.db.prepare(`
+        SELECT emoji, COUNT(*) AS count,
+          MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS reacted
+        FROM chat_message_reactions
+        WHERE message_id = ?
+        GROUP BY emoji
+        ORDER BY count DESC, emoji
+      `).all(user.id, id) as Array<{ emoji: string; count: number; reacted: number }>
+      messages.push({
         id,
         senderId: String(message.sender_id),
         senderName: String(message.display_name),
@@ -124,8 +134,13 @@ export class ChatController {
         deletedBySender: deleted && message.deleted_by === message.sender_id,
         attachment: attachmentFromRow(id, message, deleted),
         editedAt: deleted || message.edited_at === null ? null : String(message.edited_at),
-      }
-    })
+        reactions: reactionRows.map((reaction) => ({
+          emoji: String(reaction.emoji),
+          count: Number(reaction.count),
+          reacted: Number(reaction.reacted) === 1,
+        })),
+      })
+    }
     return { messages }
   }
 
@@ -201,6 +216,7 @@ export class ChatController {
         kind,
       } : null,
       editedAt: null,
+      reactions: [],
     }
     return { message }
   }
@@ -267,6 +283,48 @@ export class ChatController {
     if (inserted.changes !== 1) {
       throw new HttpException('سبق أن أبلغت عن هذه الرسالة.', HttpStatus.CONFLICT)
     }
+    return { success: true }
+  }
+
+  @Post('messages/:id/reactions')
+  async reactToMessage(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+    @Body(new ValidationPipe({
+      expectedType: ReactChatMessageDto,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    })) body: ReactChatMessageDto,
+  ) {
+    const user = await this.requireUser(cookieHeader)
+    const message = await this.database.db.prepare(
+      'SELECT id FROM chat_messages WHERE id = ? AND deleted_at IS NULL',
+    ).get(messageId)
+    if (!message) throw new NotFoundException('الرسالة غير موجودة.')
+    const createdAt = new Date().toISOString()
+    await this.database.db.prepare(`
+      INSERT INTO chat_message_reactions (message_id, user_id, emoji, created_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(message_id, user_id, emoji) DO NOTHING
+    `).run(messageId, user.id, body.emoji, createdAt)
+    return { success: true, emoji: body.emoji }
+  }
+
+  @Delete('messages/:id/reactions/:emoji')
+  async removeReaction(
+    @Headers('cookie') cookieHeader: string | undefined,
+    @Param('id') messageId: string,
+    @Param('emoji') emoji: string,
+  ) {
+    const user = await this.requireUser(cookieHeader)
+    if (!['👍', '❤️', '😂', '😮', '😢', '🙏'].includes(decodeURIComponent(emoji))) {
+      throw new HttpException('الرياكشن غير مدعوم.', HttpStatus.BAD_REQUEST)
+    }
+    await this.database.db.prepare(`
+      DELETE FROM chat_message_reactions
+      WHERE message_id = ? AND user_id = ? AND emoji = ?
+    `).run(messageId, user.id, decodeURIComponent(emoji))
     return { success: true }
   }
 

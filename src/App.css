@@ -1806,8 +1806,6 @@
   display: grid;
   gap: 14px;
 }
-
-@media (max-width: 760px) {
   .profile-page-grid {
     grid-template-columns: 1fr;
   }
@@ -2253,6 +2251,19 @@
 .site-shell[data-theme="light"] .public-chat-message-meta strong,
 .site-shell[data-theme="light"] .public-chat-edit-form textarea,
 .site-shell[data-theme="light"] .public-chat-form input {
+  color: #252a25;
+}
+
+.site-shell[data-theme="light"] .public-chat-message-menu,
+.site-shell[data-theme="light"] .public-chat-reaction-picker,
+.site-shell[data-theme="light"] .public-chat-reactions button {
+  border-color: rgba(36, 41, 36, 0.14);
+  background: #fffefa;
+  color: #252a25;
+}
+
+.site-shell[data-theme="light"] .public-chat-message-menu button,
+.site-shell[data-theme="light"] .public-chat-reactions button {
   color: #252a25;
 }
 
@@ -5218,6 +5229,76 @@
   outline: none;
 }
 
+.site-shell .public-chat-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.site-shell .public-chat-reactions button {
+  display: inline-flex;
+  min-height: 25px;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--white);
+  cursor: pointer;
+  font: inherit;
+}
+
+.site-shell .public-chat-reactions button.reacted {
+  border-color: color-mix(in srgb, var(--gold) 55%, transparent);
+  background: color-mix(in srgb, var(--gold) 12%, var(--surface));
+}
+
+.site-shell .public-chat-reactions button span {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.site-shell .public-chat-reactions button small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.site-shell .public-chat-reaction-picker {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  width: fit-content;
+  margin-top: 8px;
+  padding: 5px 7px;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+}
+
+.site-shell .public-chat-reaction-picker button {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+  transition: transform 120ms ease, background 120ms ease;
+}
+
+.site-shell .public-chat-reaction-picker button:hover,
+.site-shell .public-chat-reaction-picker button:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  transform: scale(1.12);
+  outline: none;
+}
+
 .site-shell .public-chat-actions .button {
   min-height: 28px;
   padding: 4px 8px;
@@ -5647,3 +5728,28 @@
   cursor: wait;
   opacity: 0.65;
 }
+@media (max-width: 640px) {
+  .review-delete-button {
+    min-height: 30px;
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 380px) {
+  .review-delete-button {
+    min-height: 28px;
+    padding: 4px 6px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 320px) {
+  .review-delete-button {
+    min-height: 26px;
+    padding: 3px 5px;
+    font-size: 9px;
+  }
+}
+
+@medi
