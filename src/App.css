@@ -2229,6 +2229,33 @@
   color: #302f2a;
 }
 
+.site-shell[data-theme="light"] .public-chat-messages {
+  border-color: rgba(36, 41, 36, 0.12);
+  background:
+    radial-gradient(circle at 20% 30%, rgba(36, 41, 36, 0.025) 0 1px, transparent 1px),
+    radial-gradient(circle at 75% 65%, rgba(36, 41, 36, 0.018) 0 1px, transparent 1px),
+    #f2f0e8;
+  background-size: 18px 18px, 24px 24px, auto;
+}
+
+.site-shell[data-theme="light"] .public-chat-message {
+  background: #fffefa;
+  color: #252a25;
+  box-shadow: 0 3px 12px rgba(46, 45, 38, 0.08);
+}
+
+.site-shell[data-theme="light"] .public-chat-message.mine {
+  background: #daf1d7;
+  color: #252a25;
+}
+
+.site-shell[data-theme="light"] .public-chat-message p,
+.site-shell[data-theme="light"] .public-chat-message-meta strong,
+.site-shell[data-theme="light"] .public-chat-edit-form textarea,
+.site-shell[data-theme="light"] .public-chat-form input {
+  color: #252a25;
+}
+
 .site-shell[dir="ltr"] .brand-copy,
 .site-shell[dir="ltr"] .hero-copy,
 .site-shell[dir="ltr"] .section-heading,
@@ -4972,6 +4999,8 @@
   grid-template-rows: minmax(280px, min(62vh, 700px)) auto;
   gap: clamp(10px, 1.5vw, 16px);
   padding: clamp(12px, 2vw, 22px);
+  overflow: hidden;
+  border-radius: 18px;
 }
 
 .site-shell .public-chat-messages,
@@ -4984,7 +5013,14 @@
   max-height: min(62vh, 700px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 12px;
+  padding: 18px 16px;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 20% 30%, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px),
+    radial-gradient(circle at 75% 65%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px),
+    var(--bg);
+  background-size: 18px 18px, 24px 24px, auto;
 }
 
 .site-shell .public-chat-message,
@@ -4992,18 +5028,20 @@
   width: fit-content;
   max-width: min(78%, 680px);
   align-self: flex-start;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-raised);
+  padding: 9px 11px 7px;
+  border: 0;
+  border-radius: 5px 12px 12px 12px;
+  background: color-mix(in srgb, var(--surface-raised) 96%, #ffffff 4%);
   color: var(--white);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
 }
 
 .site-shell .public-chat-message.mine,
 .site-shell .tutor-message.user {
   align-self: flex-end;
-  border-color: color-mix(in srgb, var(--gold) 42%, transparent);
-  background: color-mix(in srgb, var(--gold) 9%, var(--surface-raised));
+  border: 0;
+  border-radius: 12px 5px 12px 12px;
+  background: color-mix(in srgb, #7bc99b 18%, var(--surface-raised));
 }
 
 .site-shell .public-chat-message-meta {
@@ -5062,8 +5100,8 @@
 .site-shell .tutor-message p {
   margin: 0;
   color: var(--white);
-  font-size: calc(13px * var(--ui-zoom, 1));
-  line-height: 1.8;
+  font-size: calc(14px * var(--ui-zoom, 1));
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 
@@ -5081,8 +5119,8 @@
   max-width: min(100%, 520px);
   margin-top: 8px;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 8px;
   padding: 0;
   background: transparent;
   cursor: zoom-in;
@@ -5115,6 +5153,29 @@
   align-items: center;
   gap: 7px;
   margin-top: 8px;
+}
+
+.site-shell .public-chat-actions {
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 3px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+
+.site-shell .public-chat-actions .button {
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+  font-size: calc(10px * var(--ui-zoom, 1));
+}
+
+.site-shell .public-chat-actions .button:hover {
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .site-shell .public-chat-tools input[type="file"] {
@@ -5166,8 +5227,10 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
   min-width: 0;
 }
 
