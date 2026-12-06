@@ -1809,7 +1809,6 @@
   .profile-page-grid {
     grid-template-columns: 1fr;
   }
-}
 
 .profile-intro {
   margin: 0 !important;
@@ -5314,6 +5313,31 @@
   background: rgba(255, 255, 255, 0.05);
 }
 
+.site-shell .public-chat-actions.message-action-strip {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-top: 9px;
+  padding: 7px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+
+.site-shell .public-chat-actions.message-action-strip .button {
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--white);
+  box-shadow: none;
+  font-size: calc(11px * var(--ui-zoom, 1));
+}
+
+.site-shell .public-chat-actions.message-action-strip .button:hover,
+.site-shell .public-chat-actions.message-action-strip .button:focus-visible {
+  border-color: color-mix(in srgb, var(--gold) 48%, var(--line));
+  background: color-mix(in srgb, var(--gold) 8%, var(--surface));
+  color: var(--white);
+}
+
 .site-shell .public-chat-tools input[type="file"] {
   position: absolute;
   width: 1px;
@@ -5752,4 +5776,26 @@
   }
 }
 
-@medi
+@media (max-width: 280px) {
+  .review-delete-button {
+    min-height: 24px;
+    padding: 2px 4px;
+    font-size: 8px;
+  }
+}
+
+@media (max-width: 240px) {
+  .review-delete-button {
+    min-height: 22px;
+    padding: 1px 3px;
+    font-size: 7px;
+  }
+}
+
+@media (max-width: 200px) {
+  .review-delete-button {
+    min-height: 20px;
+    padding: 0px 2px;
+    font-size: 6px;
+  }
+}

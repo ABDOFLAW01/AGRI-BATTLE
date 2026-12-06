@@ -2641,6 +2641,54 @@ function PublicChatPage({ language, user, onLogin }: PageProps) {
                       </div>
                     )}
                     {message.editedAt && <span className="public-chat-edited">{ar ? 'معدّلة' : 'edited'}</span>}
+                    <div className="public-chat-actions message-action-strip" aria-label={ar ? 'أزرار الرسالة' : 'Message buttons'}>
+                      <button type="button" className="button button-outline" onClick={() => void copyMessage(message)}>
+                        {ar ? 'نسخ' : 'Copy'}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-outline"
+                        onClick={() => setReactionPickerId(reactionPickerId === message.id ? null : message.id)}
+                      >
+                        {ar ? 'رياكشن' : 'React'}
+                      </button>
+                      {message.senderId === user.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="button button-outline"
+                            disabled={busyMessageId === message.id}
+                            onClick={() => {
+                              setEditingId(message.id)
+                              setEditDraft(message.content)
+                              setMessageMenuId(null)
+                            }}
+                          >
+                            {ar ? 'تعديل' : 'Edit'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-outline"
+                            disabled={busyMessageId === message.id}
+                            onClick={() => void deleteMessage(message)}
+                          >
+                            {ar ? 'حذف' : 'Delete'}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="button button-outline"
+                          onClick={() => {
+                            setReportingId(message.id)
+                            setReportDraft('')
+                            setMessageMenuId(null)
+                          }}
+                        >
+                          {ar ? 'إبلاغ' : 'Report'}
+                        </button>
+                      )}
+                    </div>
                     {messageMenuId === message.id && (
                       <div className="public-chat-message-menu" role="menu" aria-label={ar ? 'إجراءات الرسالة' : 'Message actions'}>
                         {message.senderId === user.id ? (
